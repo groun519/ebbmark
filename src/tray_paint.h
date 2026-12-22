@@ -1,0 +1,724 @@
+#define ICON_REFRESH "\xEE\x9C\xAC"
+#define ICON_PIN "\xEE\x9C\x98"
+#define ICON_UNPIN "\xEE\x9D\xBA"
+#define ICON_CLOSE "\xEE\xA2\xBB"
+#define ICON_GEAR "\xEE\x9C\x93"
+#define ICON_DOWN "\xEE\x9C\x8D"
+#define ICON_UP "\xEE\x9C\x8E"
+#define C_NEW 0xFF43C26B
+#define ICON_INFO "\xEE\xA5\x86"
+#define ICON_WARN "\xEE\x9E\xBA"
+#define C_LINE 0xFF3F4147
+#define C_FIELD 0xFF2B2D31
+#define C_WARN 0xFFF0B232
+#define C_GREEN 0xFF248046
+#define FULL_W 344
+#define MINI_W 230
+#define TALL_W 72
+#define TALL_BAR 120
+#define MAX_WHO 64
+#define MINI_WHO 8
+#define WHO_ALL -1
+#define WHO_SHOWN -2
+#define MAX_HITS 64
+
+enum { ACT_NONE, ACT_REFRESH, ACT_PIN, ACT_SAVE, ACT_BACK, ACT_CHIP, ACT_SHOW, ACT_WHO, ACT_FREE, ACT_SHAPE, ACT_LANG, ACT_SETTINGS, ACT_NOTES, ACT_INSTALL, ACT_PERSON, ACT_OTHER, ACT_OPEN, ACT_EXIT, ACT_ACCOUNTS, ACT_ADD_ACCOUNT, ACT_GOOGLE };
+enum { SHOW_TOTAL = 1, SHOW_RESET = 2, SHOW_BAR = 4, SHOW_ME = 8, SHOW_OTHERS = 16, SHOW_RUNOUT = 32 };
+enum { WHO_HIDE, WHO_DOT, WHO_BAR };
+enum { UPD_IDLE, UPD_INSTALLING, UPD_FAILED };
+
+typedef struct { float x, y, w, h; int act, arg; } Hit;
+typedef struct { i64 at, cycle_end, window; double weekly, chat, bg; char ver[16], notes[1000]; int np; Person *pp; } View;
+
+typedef struct { int mode; char name[128]; } Who;
+typedef enum { ROW_PERSON, ROW_DEVICE, ROW_OTHER, ROW_CHAT, ROW_BACKGROUND, ROW_UNKNOWN } RowKind;
+typedef struct { RowKind kind; int person, device; float h; } Row;
+
+static View g_view;
+static Who g_who[MAX_WHO];
+static int g_nwho, g_first, g_who_first, g_nrows, g_rows_cap, g_max_first;
+static Row *g_rows;
+static float g_room = 1000;
+static FILETIME g_view_time;
+static Hit g_hits[MAX_HITS];
+static int g_vertical;
+static int g_nhits, g_signed_out, g_pinned, g_other_open, g_upd, g_notes_open;
+static int g_show = SHOW_TOTAL | SHOW_RESET | SHOW_BAR | SHOW_ME;
+static float g_paint_w;
+static u64 g_expanded[16];
+static DWORD g_wait_view;
+static char g_upd_error[200];
+static void *f_big, *f_name, *f_text, *f_small, *f_icon, *f_chev, *f_num, *f_num3, *g_dash;
+
+static int view_load(void)
+{
+    wchar_t path[PATH_CAP];
+    WIN32_FILE_ATTRIBUTE_DATA fa;
+    Str s = {0};
+    wpath(path, g_store, VIEW_FILE);
+    if (!GetFileAttributesExW(path, GetFileExInfoStandard, &fa) || CompareFileTime(&fa.ftLastWriteTime, &g_view_time) == 0) return 0;
+    if (!read_file(path, &s) || !s.n) { s_free(&s); return 0; }
+    g_view_time = fa.ftLastWriteTime;
+    free(g_view.pp);
+    memset(&g_view, 0, sizeof g_view);
+    for (char *line = s.p; line && *line;)
+    {
+        char *nl = strchr(line, '\n'), *f[8];
+        if (nl) *nl = 0;
+        char kind = line[0];
+        int n = split(line, f, 8);
+        if (kind == 'V' && n >= 7)
+        {
+            g_view.at = _atoi64(f[1]);
+            g_view.cycle_end = _atoi64(f[2]);
+            g_view.window = _atoi64(f[3]);
+            g_view.weekly = strtod(f[4], NULL);
+            g_view.chat = strtod(f[5], NULL);
+            g_view.bg = strtod(f[6], NULL);
+        }
+        else if (kind == 'U' && n >= 2) lstrcpynA(g_view.ver, f[1], sizeof g_view.ver);
+        else if (kind == 'N' && n >= 2 && strlen(g_view.notes) + strlen(f[1]) + 2 < sizeof g_view.notes)
+        {
+            strcat(g_view.notes, f[1]);
+            strcat(g_view.notes, "\n");
+        }
+        else if (kind == 'P' && n >= 6)
+        {
+            g_view.pp = (Person *)realloc(g_view.pp, sizeof(Person) * (g_view.np + 1));
+            Person *p = &g_view.pp[g_view.np++];
+            memset(p, 0, sizeof *p);
+            lstrcpynA(p->name, f[1], sizeof p->name);
+            p->used = strtod(f[2], NULL);
+            p->est = strtod(f[3], NULL);
+            p->alloc = strtod(f[4], NULL);
+            p->has_alloc = p->alloc >= 0;
+            p->color = (DWORD)strtoul(f[5], NULL, 10);
+        }
+        else if (kind == 'D' && n >= 3 && g_view.np)
+        {
+            Person *p = &g_view.pp[g_view.np - 1];
+            if (p->ndev < MAX_DEV)
+            {
+                lstrcpynA(p->dev[p->ndev].label, f[1], sizeof p->dev[0].label);
+                p->dev[p->ndev++].used = strtod(f[2], NULL);
+            }
+        }
+        line = nl ? nl + 1 : NULL;
+    }
+    s_free(&s);
+    g_wait_view = 0;
+    if (!g_fixed) find_logins();
+    g_signed_out = !g_fixed && login_index(g_account) < 0;
+    return 1;
+}
+
+static void local_text(i64 ms, char *out)
+{
+    ULARGE_INTEGER u;
+    FILETIME ft, lt;
+    SYSTEMTIME st;
+    u.QuadPart = (u64)ms * 10000ULL + 116444736000000000ULL;
+    ft.dwLowDateTime = u.LowPart;
+    ft.dwHighDateTime = u.HighPart;
+    FileTimeToLocalFileTime(&ft, &lt);
+    FileTimeToSystemTime(&lt, &st);
+    sprintf(out, "%d/%d %02d:%02d", st.wMonth, st.wDay, st.wHour, st.wMinute);
+}
+
+static int view_countdown(char *out)
+{
+    i64 left = (g_view.cycle_end - now_ms()) / 1000;
+    if (!g_view.at || left < 0 || left >= DAY_MS / 1000) return 0;
+    if (out) sprintf(out, "%02d:%02d:%02d", (int)(left / 3600), (int)(left / 60 % 60), (int)(left % 60));
+    return 1;
+}
+
+static double view_remain(void)
+{
+    double r = 100.0 - g_view.weekly;
+    return r < 0 ? 0 : r;
+}
+
+static int view_runs_out(char *when)
+{
+    i64 now = now_ms(), el = now - (g_view.cycle_end - g_view.window);
+    if (g_view.weekly < 1 || g_view.weekly >= 100 || el <= 6 * HOUR_MS || now >= g_view.cycle_end) return 0;
+    double left = (100.0 - g_view.weekly) / g_view.weekly * (double)el;
+    if ((double)now + left >= (double)g_view.cycle_end) return 0;
+    local_text(now + (i64)left, when);
+    return 1;
+}
+
+static double view_unknown(void)
+{
+    double known = 0;
+    for (int i = 0; i < g_view.np; i++) known += g_view.pp[i].used;
+    if (g_view.chat >= 0) known += g_view.chat + (g_view.bg > 0 ? g_view.bg : 0);
+    return g_view.weekly > known ? g_view.weekly - known : 0;
+}
+
+static float view_elapsed(void)
+{
+    if (g_view.window <= 0) return 0;
+    return clamp01((double)(now_ms() - (g_view.cycle_end - g_view.window)) / (double)g_view.window);
+}
+
+static int has_update(void) { return ver_ok(g_view.ver) && ver_num(g_view.ver) > ver_num(VERSION); }
+
+static int expanded(const char *name)
+{
+    u64 h = fnv64(name, strlen(name));
+    for (int i = 0; i < 16; i++)
+        if (g_expanded[i] == h) return i + 1;
+    return 0;
+}
+
+static void toggle_person(const char *name)
+{
+    int at = expanded(name);
+    if (at) { g_expanded[at - 1] = 0; return; }
+    for (int i = 0; i < 16; i++)
+        if (!g_expanded[i]) { g_expanded[i] = fnv64(name, strlen(name)); return; }
+}
+
+static void add_hit(float x, float y, float w, float h, int act, int arg)
+{
+    Hit t = {x, y, w, h, act, arg};
+    if (g_nhits < MAX_HITS) g_hits[g_nhits++] = t;
+}
+
+static void time_mark(float x, float w, float y, float h, float over)
+{
+    float px = x + w * view_elapsed();
+    p_GdipDrawLine(g_gfx, g_dash, px, y - over, px, y + h + over);
+}
+
+static void panel(float w, float h)
+{
+    fill_round(0, 0, w, h, 10, C_LINE);
+    fill_round(1, 1, w - 2, h - 2, 9, C_BG);
+}
+
+static void update_dot(float x, float y)
+{
+    if (has_update()) fill_round(x, y, 6, 6, 3, C_NEW);
+}
+
+static void sub_row(float y, const char *label, double v)
+{
+    char t[32];
+    sprintf(t, "%.1f%%", v);
+    draw_text(label, f_text, C_TEXT2, 31, y, 220, 18, 0);
+    draw_text(t, f_text, C_TEXT2, FULL_W - 86, y, 72, 18, 2);
+}
+
+static void paint_update(float y)
+{
+    char t[64];
+    int busy = g_upd == UPD_INSTALLING;
+    if (busy) lstrcpyA(t, TR("설치하는 중", "Installing"));
+    else if (g_upd == UPD_FAILED) lstrcpyA(t, TR("다시 시도", "Try again"));
+    else lstrcpyA(t, TR("업데이트", "Update"));
+    float w = text_width(t, f_small) + 18;
+    fill_round(14, y - 1, w, 21, 5, busy ? C_ALLOC : C_GREEN);
+    draw_text(t, f_small, C_TEXT1, 10, y + 1, w + 8, 17, 1);
+    if (!busy) add_hit(14, y - 3, w, 25, ACT_INSTALL, 0);
+    draw_text(ICON_INFO, f_icon, C_TEXT2, 16 + w, y + 2, 24, 20, 1);
+    add_hit(16 + w, y - 3, 24, 25, ACT_NOTES, 0);
+}
+
+static float paint_header(float y)
+{
+    char t[64];
+    float x = FULL_W - 12;
+    if (has_update()) paint_update(y);
+    else draw_text(TR("남은 사용량", "Remaining"), f_text, C_TEXT2, 14, y + 1, 100, 18, 0);
+    x -= 24;
+    draw_text(ICON_GEAR, f_icon, C_TEXT2, x, y + 2, 24, 20, 1);
+    add_hit(x, y - 3, 24, 25, ACT_SETTINGS, 0);
+    x -= 26;
+    draw_text(g_pinned ? ICON_UNPIN : ICON_PIN, f_icon, g_pinned ? C_TEXT1 : C_TEXT2, x, y + 2, 24, 20, 1);
+    add_hit(x, y - 3, 24, 25, ACT_PIN, 0);
+    x -= 26;
+    draw_text(ICON_REFRESH, f_icon, g_wait_view ? C_ALLOC : C_TEXT2, x, y + 2, 24, 20, 1);
+    add_hit(x, y - 3, 24, 25, ACT_REFRESH, 0);
+    i64 age = (now_ms() - g_view.at) / 60000;
+    if (g_wait_view) lstrcpyA(t, TR("갱신 중", "Updating"));
+    else if (!g_view.at) t[0] = 0;
+    else if (g_signed_out) lstrcpyA(t, TR("로그인 필요", "Sign in needed"));
+    else if (age < 1) lstrcpyA(t, TR("방금 갱신", "Just updated"));
+    else if (age < 60) sprintf(t, TR("%d분 전 갱신", "Updated %dm ago"), (int)age);
+    else sprintf(t, TR("%d시간 전 갱신", "Updated %dh ago"), (int)(age / 60));
+    draw_text(t, f_small, C_TEXT3, x - 100, y + 2, 102, 17, 2);
+    if (g_upd == UPD_FAILED && has_update()) { draw_text(g_upd_error, f_small, C_WARN, 14, y + 24, FULL_W - 28, 17, 0); y += 20; }
+    return y + 24;
+}
+
+static void scrollbar(float y, float h, double from, double part)
+{
+    float size = (float)(h * part);
+    if (size < 20) size = 20;
+    fill_round(FULL_W - 9, y + (float)((h - size) * from), 4, size, 2, C_ALLOC);
+}
+
+static void paint_person(int i, float y)
+{
+    char t[256];
+    const float L = 16, R = FULL_W - 16, W = R - L;
+    Person *p = &g_view.pp[i];
+    float top = y, nw = text_width(p->name, f_name);
+    if (nw > 170) nw = 170;
+    fill_round(L, y + 5, 11, 11, 3, p->color);
+    draw_text(p->name, f_name, C_TEXT1, L + 15, y, nw + 6, 22, 0);
+    sprintf(t, "%.1f%%", p->used);
+    draw_text(t, f_name, C_TEXT1, R - 80, y, 82, 22, 2);
+    if (p->ndev > 1)
+    {
+        sprintf(t, TR("PC %d대", "%d PCs"), p->ndev);
+        float cw = text_width(t, f_small);
+        draw_text(t, f_small, C_TEXT3, L + 17 + nw, y + 4, cw + 4, 16, 0);
+        draw_text(expanded(p->name) ? ICON_UP : ICON_DOWN, f_chev, C_TEXT3, L + 21 + nw + cw, y + 7, 18, 14, 0);
+    }
+    y += 24;
+    person_bar(p, L, y, W, 7);
+    y += 7;
+    if (p->has_alloc)
+    {
+        int over = p->used > p->alloc;
+        sprintf(t, over ? TR("배정 %.0f%% · %.1f 초과", "Share %.0f%% · %.1f over") : TR("배정 %.0f%% · %.1f 남음", "Share %.0f%% · %.1f left"), p->alloc, over ? p->used - p->alloc : p->alloc - p->used);
+        draw_text(t, f_small, over ? C_OVER : C_TEXT3, L - 2, y + 5, W, 16, 0);
+        y += 20;
+    }
+    if (p->ndev > 1) add_hit(L, top, W, y - top, ACT_PERSON, i);
+}
+
+static double other_used(void)
+{
+    double other = view_unknown();
+    return g_view.chat >= 0 ? other + g_view.chat + (g_view.bg > 0 ? g_view.bg : 0) : other;
+}
+
+static void add_row(RowKind kind, int person, int device, float h)
+{
+    if (g_nrows == g_rows_cap)
+    {
+        g_rows_cap = g_rows_cap ? g_rows_cap * 2 : 32;
+        g_rows = (Row *)realloc(g_rows, sizeof(Row) * g_rows_cap);
+    }
+    Row r = {kind, person, device, h};
+    g_rows[g_nrows++] = r;
+}
+
+static void build_rows(void)
+{
+    g_nrows = 0;
+    for (int i = 0; i < g_view.np; i++)
+    {
+        const Person *p = &g_view.pp[i];
+        int open = p->ndev > 1 && expanded(p->name);
+        add_row(ROW_PERSON, i, 0, 31 + (p->has_alloc ? 20 : 0) + (open ? 5 : 10));
+        for (int d = 0; open && d < p->ndev; d++) add_row(ROW_DEVICE, i, d, d == p->ndev - 1 ? 30 : 20);
+    }
+    if (other_used() < 0.5) return;
+    add_row(ROW_OTHER, 0, 0, 26);
+    if (!g_other_open) return;
+    if (g_view.chat >= 0.05) add_row(ROW_CHAT, 0, 0, 20);
+    if (g_view.chat >= 0 && g_view.bg >= 0.05) add_row(ROW_BACKGROUND, 0, 0, 20);
+    if (view_unknown() >= 0.05) add_row(ROW_UNKNOWN, 0, 0, 20);
+}
+
+static void paint_other(float y)
+{
+    char t[32];
+    const float L = 16, R = FULL_W - 16;
+    const char *label = TR("기타", "Other");
+    fill_round(L, y + 5, 11, 11, 3, C_BGJOB);
+    draw_text(label, f_name, C_TEXT2, L + 15, y, 60, 22, 0);
+    draw_text(g_other_open ? ICON_UP : ICON_DOWN, f_chev, C_TEXT3, L + 18 + text_width(label, f_name), y + 7, 18, 14, 0);
+    sprintf(t, "%.1f%%", other_used());
+    draw_text(t, f_name, C_TEXT2, R - 80, y, 82, 22, 2);
+    add_hit(L, y, R - L, 24, ACT_OTHER, 0);
+}
+
+static void paint_row(const Row *r, float y)
+{
+    char t[128];
+    const Person *p = r->kind <= ROW_DEVICE ? &g_view.pp[r->person] : NULL;
+    switch (r->kind)
+    {
+    case ROW_PERSON: paint_person(r->person, y); break;
+    case ROW_OTHER: paint_other(y); break;
+    case ROW_CHAT: sub_row(y, TR("ChatGPT 대화", "ChatGPT chats"), g_view.chat); break;
+    case ROW_BACKGROUND: sub_row(y, TR("백그라운드", "Background"), g_view.bg); break;
+    case ROW_UNKNOWN: sub_row(y, TR("미분류", "Unassigned"), view_unknown()); break;
+    case ROW_DEVICE:
+        sprintf(t, "%s%s", p->dev[r->device].label, _stricmp(p->name, g_name) == 0 && strcmp(p->dev[r->device].label, g_device) == 0 ? TR(" · 이 PC", " · this PC") : "");
+        sub_row(y, t, p->dev[r->device].used);
+    }
+}
+
+static float paint_list(float y, float room)
+{
+    float total = 0, above = 0, used = 0, tail = 0;
+    build_rows();
+    for (int i = 0; i < g_nrows; i++) total += g_rows[i].h;
+    if (room < 120) room = 120;
+    g_max_first = 0;
+    if (total > room)
+    {
+        g_max_first = g_nrows;
+        while (g_max_first > 0 && tail + g_rows[g_max_first - 1].h <= room) tail += g_rows[--g_max_first].h;
+    }
+    if (g_first > g_max_first) g_first = g_max_first;
+    for (int i = 0; i < g_first; i++) above += g_rows[i].h;
+    for (int i = g_first; i < g_nrows && used + g_rows[i].h <= room; i++)
+    {
+        paint_row(&g_rows[i], y + used);
+        used += g_rows[i].h;
+    }
+    if (!g_max_first) return y + total;
+    scrollbar(y, room, above / (total - tail), room / total);
+    return y + room;
+}
+
+static float paint_register(float y)
+{
+    const float L = 16, W = FULL_W - 32;
+    draw_text(g_nlogins ? TR("어떤 Codex 계정을 볼까요?", "Which Codex account should be shown?") : TR("Codex에 로그인하면 여기에 계정이 나와요.", "Sign in to Codex to see your account here."), f_text, C_TEXT2, L - 2, y + 4, W, 20, 0);
+    y += 32;
+    for (int i = 0; i < g_nlogins; i++, y += 40)
+    {
+        fill_round(L, y, W, 32, 6, C_GREEN);
+        draw_text(g_logins[i].email, f_name, C_TEXT1, L + 8, y + 5, W - 16, 22, 1);
+        add_hit(L, y, W, 32, ACT_ADD_ACCOUNT, i);
+    }
+    return y + 4;
+}
+
+static float paint_full(float H)
+{
+    char t[256], when[32];
+    const float L = 16, R = FULL_W - 16, W = R - L;
+    g_nhits = 0;
+    g_paint_w = FULL_W;
+    panel(FULL_W, H);
+    float y = paint_header(12);
+    if (!g_account[0]) return paint_register(y);
+    if (!g_view.at)
+    {
+        draw_text(TR("첫 집계를 기다리는 중이에요.", "Waiting for the first report."), f_text, C_TEXT2, L - 2, y + 4, W, 20, 0);
+        draw_text(TR("Codex에 로그인하고 한 번 쓰면 표시돼요.", "Sign in to Codex and use it once to start."), f_small, C_TEXT3, L - 2, y + 25, W, 18, 0);
+        return y + 54;
+    }
+    sprintf(t, "%.0f%%", view_remain());
+    float bw = text_width(t, f_big);
+    draw_text(t, f_big, C_TEXT1, L - 5, y, bw + 12, 46, 0);
+    local_text(g_view.cycle_end, when);
+    char count[16];
+    if (view_countdown(count)) sprintf(t, TR("%s · %s 뒤 리셋", "%s · resets in %s"), when, count);
+    else sprintf(t, TR("%s 리셋", "Resets %s"), when);
+    draw_text(t, f_text, C_TEXT2, L + bw - 2, y + 19, R - L - bw + 4, 18, 0);
+    y += 44;
+    if (view_runs_out(when))
+    {
+        sprintf(t, TR("이 속도면 %s 소진 예상", "Runs out %s at this pace"), when);
+        draw_text(ICON_WARN, f_icon, C_WARN, L - 2, y + 2, 20, 18, 0);
+        draw_text(t, f_text, C_WARN, L + 15, y, W - 15, 18, 0);
+        y += 22;
+    }
+    y += 8;
+    double unk = view_unknown();
+    stack_bar(g_view.pp, g_view.np, g_view.chat, g_view.bg, unk, L, y, W, 26, 6);
+    time_mark(L, W, y, 26, 4);
+    y += 32;
+    int any_est = 0;
+    for (int i = 0; i < g_view.np; i++) any_est |= g_view.pp[i].est >= 0.05;
+    float right = any_est ? R - 46 : R, tx = L + W * view_elapsed() - 35;
+    if (tx > right - 70) tx = right - 70;
+    if (tx < L) tx = L;
+    sprintf(t, TR("시간 %.0f%%", "Time %.0f%%"), view_elapsed() * 100);
+    draw_text(t, f_small, C_TEXT3, tx, y, 70, 16, tx <= L ? 0 : tx >= right - 70 ? 2 : 1);
+    if (any_est)
+    {
+        hatch(R - 38, y + 4, 9, 9, C_TEXT3);
+        draw_text(TR("추정", "est."), f_small, C_TEXT3, R - 30, y, 32, 16, 2);
+    }
+    y += 24;
+    float below = 8;
+    y = paint_list(y, g_room - y - below);
+    return y + 8;
+}
+
+static int is_me(int i) { return _stricmp(g_view.pp[i].name, g_name) == 0; }
+
+static const char *who_key(int i) { return is_me(i) ? "" : g_view.pp[i].name; }
+
+static int who_mode(int i)
+{
+    for (int k = 0; k < g_nwho; k++)
+        if (_stricmp(g_who[k].name, who_key(i)) == 0) return g_who[k].mode;
+    if (is_me(i)) return g_show & SHOW_ME ? WHO_BAR : WHO_HIDE;
+    return g_show & SHOW_OTHERS ? WHO_DOT : WHO_HIDE;
+}
+
+static void who_add(const char *name, int mode)
+{
+    int k = 0;
+    while (k < g_nwho && _stricmp(g_who[k].name, name) != 0) k++;
+    if (k == MAX_WHO) return;
+    if (k == g_nwho) g_nwho++;
+    lstrcpynA(g_who[k].name, name, sizeof g_who[k].name);
+    g_who[k].mode = mode;
+}
+
+static int people(int mode, int *out)
+{
+    int n = 0, seen = 0;
+    for (int me = 1; me >= 0; me--)
+        for (int i = 0; i < g_view.np && n < MAX_WHO; i++)
+        {
+            if (is_me(i) != me) continue;
+            int m = who_mode(i);
+            if (mode != WHO_ALL && (m == WHO_HIDE || ++seen > MINI_WHO)) continue;
+            if (mode < 0 || m == mode) out[n++] = i;
+        }
+    return n;
+}
+
+static int people_cut(void)
+{
+    int n = 0;
+    for (int i = 0; i < g_view.np; i++) n += who_mode(i) != WHO_HIDE;
+    return n > MINI_WHO ? n - MINI_WHO : 0;
+}
+
+static int mini_empty(void)
+{
+    int who[MAX_WHO];
+    return !(g_show & (SHOW_TOTAL | SHOW_RESET | SHOW_BAR)) && !people(WHO_DOT, who) && !people(WHO_BAR, who);
+}
+
+static int shows(int bit) { return mini_empty() ? bit == SHOW_TOTAL : (g_show & bit) != 0; }
+
+static void widest(const int *who, int n, float *name, float *value)
+{
+    char t[16];
+    *name = *value = 0;
+    for (int k = 0; k < n; k++)
+    {
+        const Person *p = &g_view.pp[who[k]];
+        sprintf(t, "%.0f%%", p->used);
+        float nw = text_width(p->name, f_small), vw = text_width(t, f_small);
+        if (nw > *name) *name = nw;
+        if (vw > *value) *value = vw;
+    }
+}
+
+static float mini_width(int *cols)
+{
+    int bars[MAX_WHO], dots[MAX_WHO], nb = people(WHO_BAR, bars), nd = people(WHO_DOT, dots);
+    float nw, vw, cell = 0, width = MINI_W;
+    widest(bars, nb, &nw, &vw);
+    if (nb && nw + vw + 110 > width) width = nw + vw + 110;
+    for (int k = 0; k < nd; k++)
+    {
+        widest(&dots[k], 1, &nw, &vw);
+        if (nw + vw + 26 > cell) cell = nw + vw + 26;
+    }
+    *cols = cell * 2 > FULL_W - 24 ? 1 : 2;
+    if (cell * *cols + 24 > width) width = cell * *cols + 24;
+    return width > FULL_W ? FULL_W : width;
+}
+
+static float paint_bar_row(const Person *p, float x, float y, float w, float nw, float vw)
+{
+    char t[16];
+    sprintf(t, "%.0f%%", p->used);
+    if (nw > w - vw - 70) nw = w - vw - 70;
+    draw_text(p->name, f_small, C_TEXT1, x - 2, y, nw + 3, 16, 0);
+    person_bar(p, x + nw + 5, y + 6, w - nw - vw - 9, 6);
+    draw_text(t, f_small, C_TEXT1, x + w - vw - 2, y, vw + 5, 16, 2);
+    return y + 19;
+}
+
+static void turn(float x, float y)
+{
+    p_GdipTranslateWorldTransform(g_gfx, x, y, 0);
+    p_GdipRotateWorldTransform(g_gfx, -90, 0);
+}
+
+static void turn_back(float x, float y)
+{
+    p_GdipRotateWorldTransform(g_gfx, 90, 0);
+    p_GdipTranslateWorldTransform(g_gfx, -x, -y, 0);
+}
+
+static float tall_width(void)
+{
+    int who[MAX_WHO], n = people(WHO_BAR, who);
+    float nw, vw, width = 40 + n * 13;
+    if (width < TALL_W) width = TALL_W;
+    n = people(WHO_SHOWN, who);
+    widest(who, n, &nw, &vw);
+    float need = nw + (n == 1 ? 20 : vw + 34);
+    if (n && need > width) width = need;
+    return width > 150 ? 150 : width;
+}
+
+static float paint_note(float H)
+{
+    wchar_t ws[1000];
+    int n = MultiByteToWideChar(CP_UTF8, 0, g_view.notes, -1, ws, 1000) - 2;
+    if (n <= 0) return 0;
+    RectF_ r = {10, 8, FULL_W - 48, 400}, box = {0, 0, 0, 0};
+    p_GdipMeasureString(g_gfx, ws, n, f_small, &r, NULL, &box, NULL, NULL);
+    g_paint_w = box.Width + 21;
+    fill_round(0, 0, g_paint_w, box.Height + 16, 7, C_ALLOC);
+    fill_round(1, 1, g_paint_w - 2, box.Height + 14, 6, C_FIELD);
+    p_GdipSetSolidFillColor(g_brush, C_TEXT1);
+    p_GdipDrawString(g_gfx, ws, n, f_small, &r, NULL, g_brush);
+    return box.Height + 16;
+}
+
+static float center(const char *t, void *font, DWORD c, float y, float h)
+{
+    draw_text(t, font, c, 4, y, g_paint_w - 8, h + 2, 1);
+    return y + h;
+}
+
+static float paint_tall(float H)
+{
+    char t[64], when[32];
+    int bars[MAX_WHO], who[MAX_WHO], nb = people(WHO_BAR, bars), n = people(WHO_SHOWN, who);
+    g_paint_w = tall_width();
+    panel(g_paint_w, H);
+    if (!shows(SHOW_TOTAL)) update_dot(g_paint_w - 11, 4);
+    float y = 9;
+    if (!g_view.at) return center(g_account[0] ? TR("대기 중", "Waiting") : TR("계정 등록", "Add account"), f_small, C_TEXT2, y, 16) + 9;
+    if (shows(SHOW_TOTAL))
+    {
+        sprintf(t, "%.0f%%", view_remain());
+        update_dot((g_paint_w + text_width(t, f_name)) / 2 + 1, y + 7);
+        y = center(t, f_name, C_TEXT1, y, 21);
+    }
+    if (shows(SHOW_BAR) || nb)
+    {
+        float wide = shows(SHOW_BAR) ? 16 : 0, group = nb ? (wide ? wide + 8 : 0) + nb * 13 - 6 : wide, off = 0;
+        float x = (g_paint_w - group) / 2;
+        y += 5;
+        turn(x, y + TALL_BAR);
+        if (wide)
+        {
+            stack_bar(g_view.pp, g_view.np, g_view.chat, g_view.bg, view_unknown(), 0, 0, TALL_BAR, wide, 4);
+            time_mark(0, TALL_BAR, 0, wide, 3);
+            off = wide + 8;
+        }
+        for (int k = 0; k < nb; k++) person_bar(&g_view.pp[bars[k]], 0, off + k * 13, TALL_BAR, 7);
+        turn_back(x, y + TALL_BAR);
+        y += TALL_BAR + 7;
+    }
+    if (n == 1)
+    {
+        sprintf(t, "%.0f%%", g_view.pp[who[0]].used);
+        y = center(g_view.pp[who[0]].name, f_small, C_TEXT1, y, 15);
+        y = center(t, f_small, C_TEXT1, y, 18);
+    }
+    for (int k = 0; n > 1 && k < n; k++)
+    {
+        const Person *p = &g_view.pp[who[k]];
+        sprintf(t, "%.0f%%", p->used);
+        float vw = text_width(t, f_small);
+        fill_round(9, y + 4, 8, 8, 2, p->color);
+        draw_text(p->name, f_small, C_TEXT1, 18, y, g_paint_w - 28 - vw, 16, 0);
+        draw_text(t, f_small, C_TEXT2, g_paint_w - 9 - vw, y, vw + 4, 16, 2);
+        y += 18;
+    }
+    if (people_cut())
+    {
+        sprintf(t, TR("외 %d명", "+%d more"), people_cut());
+        y = center(t, f_small, C_TEXT3, y, 18);
+    }
+    if (shows(SHOW_RUNOUT) && view_runs_out(when))
+    {
+        y = center(TR("소진 예상", "Runs out"), f_small, C_WARN, y, 15);
+        y = center(when, f_small, C_WARN, y, 18);
+    }
+    if (shows(SHOW_RESET))
+    {
+        i64 left = g_view.cycle_end - now_ms();
+        if (left >= DAY_MS) sprintf(when, TR("%d일 뒤", "%dd"), (int)(left / DAY_MS));
+        else if (!view_countdown(when)) return center(TR("리셋됨", "Reset"), f_small, C_TEXT3, y, 15) + 9;
+        if (g_lang) y = center("Resets in", f_small, C_TEXT3, y, 15);
+        else if (left < DAY_MS) lstrcatA(when, " 뒤");
+        y = center(when, f_small, C_TEXT3, y, 15);
+        if (!g_lang) y = center("리셋", f_small, C_TEXT3, y, 15);
+    }
+    return y + 9;
+}
+
+static float paint_mini(float H)
+{
+    if (g_vertical) return paint_tall(H);
+    char t[200], when[32];
+    int cols, shown = 0;
+    g_paint_w = mini_width(&cols);
+    const float L = 12, R = g_paint_w - 12, W = R - L, cw = W / cols;
+    float y = 8;
+    panel(g_paint_w, H);
+    if (!shows(SHOW_TOTAL)) update_dot(g_paint_w - 11, 4);
+    if (!g_view.at) { draw_text(g_account[0] ? TR("집계 대기 중", "Waiting") : TR("눌러서 계정을 등록하세요", "Click to add an account"), f_text, C_TEXT2, L, y, W, 18, 0); return y + 28; }
+    if (shows(SHOW_TOTAL))
+    {
+        sprintf(t, "%.0f%%", view_remain());
+        draw_text(t, f_name, C_TEXT1, L - 2, y, 70, 22, 0);
+        update_dot(L - 1 + text_width(t, f_name), y + 7);
+    }
+    if (shows(SHOW_RESET))
+    {
+        i64 left = g_view.cycle_end - now_ms();
+        if (left >= DAY_MS) sprintf(t, TR("%d일 뒤 리셋", "Resets in %dd"), (int)(left / DAY_MS));
+        else if (view_countdown(when)) sprintf(t, TR("%s 뒤 리셋", "Resets in %s"), when);
+        else lstrcpyA(t, TR("리셋됨", "Reset"));
+        if (shows(SHOW_TOTAL)) draw_text(t, f_small, C_TEXT3, R - 118, y + 3, 120, 16, 2);
+        else draw_text(t, f_small, C_TEXT3, L - 2, y, 120, 16, 0);
+    }
+    if (shows(SHOW_TOTAL)) y += 23;
+    else if (shows(SHOW_RESET)) y += 18;
+    if (shows(SHOW_RUNOUT) && view_runs_out(when))
+    {
+        sprintf(t, TR("%s 소진 예상", "Runs out %s"), when);
+        draw_text(t, f_small, C_WARN, L - 2, y - 1, W, 16, 0);
+        y += 17;
+    }
+    if (shows(SHOW_BAR))
+    {
+        y += 3;
+        stack_bar(g_view.pp, g_view.np, g_view.chat, g_view.bg, view_unknown(), L, y, W, 12, 4);
+        time_mark(L, W, y, 12, 2);
+        y += 18;
+    }
+    int bars[MAX_WHO], dots[MAX_WHO], nb = people(WHO_BAR, bars), nd = people(WHO_DOT, dots);
+    float name_w, value_w;
+    widest(bars, nb, &name_w, &value_w);
+    for (int k = 0; k < nb; k++) y = paint_bar_row(&g_view.pp[bars[k]], L, y, W, name_w, value_w);
+    for (int k = 0; k < nd; k++)
+    {
+        const Person *p = &g_view.pp[dots[k]];
+        float x = L + (shown % cols) * cw;
+        fill_round(x, y + 4, 9, 9, 2, p->color);
+        sprintf(t, "%.0f%%", p->used);
+        float vw = text_width(t, f_small), nw = text_width(p->name, f_small), room = cw - 20 - vw;
+        if (nw > room) nw = room;
+        draw_text(p->name, f_small, C_TEXT1, x + 11, y, nw + 3, 16, 0);
+        draw_text(t, f_small, C_TEXT2, x + 12 + nw, y, vw + 6, 16, 0);
+        if (++shown % cols == 0) y += 18;
+    }
+    if (shown % cols) y += 18;
+    if (people_cut())
+    {
+        sprintf(t, TR("외 %d명", "+%d more"), people_cut());
+        draw_text(t, f_small, C_TEXT3, L - 2, y, W, 16, 0);
+        y += 18;
+    }
+    return y + 6;
+}

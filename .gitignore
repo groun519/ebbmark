@@ -1,0 +1,11 @@
+secret/
+*.pem
+
+build/
+dist/
+src/version.h
+src/google_key.h
+
+*.log
+.vs/
+.vscode/

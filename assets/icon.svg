@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <defs>
+    <linearGradient id="water" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#4aa3ff"/><stop offset="1" stop-color="#1f6fe0"/></linearGradient>
+    <linearGradient id="night" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#2d3440"/><stop offset="1" stop-color="#1a1e26"/></linearGradient>
+    <clipPath id="tile"><rect width="64" height="64" rx="15"/></clipPath>
+  </defs>
+  <g clip-path="url(#tile)">
+    <rect width="64" height="64" fill="url(#night)"/>
+    <path d="M0 40c8-6 16-6 24-1s16 5 24 0 12-4 16-2v27H0z" fill="url(#water)"/>
+    <g stroke-width="5" stroke-linecap="round">
+      <path d="M12 13h26" stroke="#fff"/>
+      <path d="M12 26h14" stroke="#fff"/>
+      <path d="M12 52h26" stroke="#9fd0ff"/>
+    </g>
+  </g>
+</svg>
