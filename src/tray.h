@@ -2,7 +2,6 @@
 
 #define WM_TRAY (WM_APP + 1)
 
-enum { MENU_ACCOUNT = 1000, MENU_UNLINK = 900 };
 #define MENU_TIMER 3
 #define HOVER_TIMER 4
 #define FOLD_TIMER 5
@@ -15,6 +14,9 @@ static HANDLE g_child, g_installer, g_quit;
 static DWORD g_child_at, g_hidden_at, g_trimmed_at;
 static HINSTANCE g_inst_handle;
 static POINT g_note_at;
+
+static void register_app(void);
+static int installed(void);
 
 #include "snap.h"
 #include "settings.h"
@@ -444,25 +446,12 @@ static void account_shown(void)
     g_signed_out = 0;
     view_load();
     g_wait_view = g_account[0] && ask_refresh() ? GetTickCount() | 1 : 0;
-    if (!g_account[0]) ask_refresh();
+    if (!g_account[0]) { ask_refresh(); list_logins(); }
+    room_load();
+    room_reset();
     update_icon(NIM_MODIFY);
     settings_fit();
     redraw();
-}
-
-static void account_menu(HMENU m)
-{
-    wchar_t t[160], email[96];
-    int others = 0;
-    find_logins();
-    for (int i = 0; i < g_nlogins; i++)
-    {
-        if (strcmp(g_logins[i].id, g_account) == 0 || !to_wide(g_logins[i].email, email, 96)) continue;
-        wsprintfW(t, g_account[0] ? TR(L"%s 계정으로 바꾸기", L"Switch to %s") : TR(L"%s 등록", L"Add %s"), email);
-        AppendMenuW(m, MF_STRING, MENU_ACCOUNT + i, t);
-        others++;
-    }
-    if (!others) AppendMenuW(m, MF_STRING | MF_GRAYED, 0, TR(L"바꾸려면 먼저 Codex에서 그 계정으로 로그인하세요", L"To switch, sign in to the other account in Codex first"));
 }
 
 static int pop_menu(HMENU m, HWND owner)
@@ -474,7 +463,6 @@ static int pop_menu(HMENU m, HWND owner)
     int id = TrackPopupMenu(m, TPM_RETURNCMD | TPM_RIGHTBUTTON, p.x, p.y, 0, owner, NULL);
     KillTimer(g_tray, MENU_TIMER);
     DestroyMenu(m);
-    if (id >= MENU_ACCOUNT) { account_set(&g_logins[id - MENU_ACCOUNT]); account_shown(); return 0; }
     return id;
 }
 
@@ -485,19 +473,78 @@ static void start_google(const wchar_t *args)
     if (p) CloseHandle(p);
 }
 
-static void google_menu(void)
+static void add_account(void)
 {
-    char was[sizeof g_account];
-    wchar_t email[96];
-    HMENU m = CreatePopupMenu();
-    lstrcpyA(was, g_account);
+    wchar_t exe[PATH_CAP];
+    room_reset();
     g_brief = 0;
-    if (to_wide(g_google.email, email, 96) && email[0]) AppendMenuW(m, MF_STRING | MF_GRAYED, 0, email);
-    AppendMenuW(m, MF_SEPARATOR, 0, NULL);
-    account_menu(m);
-    AppendMenuW(m, MF_STRING, MENU_UNLINK, TR(L"이 PC의 구글 연결 끊기", L"Disconnect this PC from Google"));
-    if (pop_menu(m, g_set ? g_set : g_full) == MENU_UNLINK) start_google(L"--logout");
-    else if (strcmp(was, g_account) != 0) start_google(L"--login");
+    if (g_open) g_welcome = 1;
+    if (!codex_exe(exe)) { ShellExecuteW(NULL, L"open", CODEX_PAGE, NULL, NULL, SW_SHOWNORMAL); return; }
+    AllowSetForegroundWindow(ASFW_ANY);
+    if (g_adder) CloseHandle(g_adder);
+    g_adder = spawn(L"--codex-login", NORMAL_PRIORITY_CLASS | CREATE_NO_WINDOW);
+}
+
+static void drop_account(int i)
+{
+    wchar_t path[PATH_CAP];
+    Account a = i < 0 ? g_mine : g_logins[i];
+    if (!room_confirm(TR(L"이 계정을 Ebbmark에서 뺄까요?\n평소 쓰는 Codex의 로그인은 그대로예요.", L"Remove this account from Ebbmark?\nYour usual Codex sign-in stays as it is."))) return;
+    account_home(a.id, path);
+    tree_delete(path);
+    account_hide(a.id, 1);
+    list_logins();
+    if (strcmp(a.id, g_account) == 0)
+    {
+        account_set(g_nlogins ? &g_logins[0] : NULL);
+        account_shown();
+    }
+    account_store(a.id, path);
+    tree_delete(path);
+    settings_repaint();
+}
+
+static int account_added(void)
+{
+    wchar_t path[PATH_CAP];
+    Account a;
+    Str s = {0};
+    char *f[2];
+    memset(&a, 0, sizeof a);
+    wpath(path, g_data, CODEX_ADDED);
+    if (read_file(path, &s) && s.n && split(s.p, f, 2) == 2)
+    {
+        lstrcpynA(a.id, f[0], sizeof a.id);
+        lstrcpynA(a.email, f[1], sizeof a.email);
+    }
+    s_free(&s);
+    DeleteFileW(path);
+    if (!a.id[0]) return 0;
+    if (g_set && g_account[0] && strcmp(a.id, g_account) != 0) { account_hide(a.id, 0); list_logins(); return 1; }
+    account_set(&a);
+    return strcmp(a.id, g_account) == 0;
+}
+
+static void check_adder(void)
+{
+    DWORD code = ADD_FAILED;
+    if (!g_adder || WaitForSingleObject(g_adder, 0) != WAIT_OBJECT_0) return;
+    GetExitCodeProcess(g_adder, &code);
+    CloseHandle(g_adder);
+    g_adder = NULL;
+    char was[sizeof g_account];
+    lstrcpyA(was, g_account);
+    if (code == ADD_DONE && account_added())
+    {
+        if (g_set && was[0] && strcmp(was, g_account) == 0 && !g_signed_out) { settings_repaint(); return; }
+        account_shown();
+        if (!g_set) set_open(1);
+        return;
+    }
+    if (g_account[0]) g_welcome = 0;
+    if (code != ADD_STOPPED) g_add_error = TR("로그인을 마치지 못했어요. 다시 시도해 주세요.", "Could not finish signing in. Please try again.");
+    if (g_set) InvalidateRect(g_set, NULL, FALSE);
+    redraw();
 }
 
 static void do_action(int act, int arg)
@@ -505,10 +552,21 @@ static void do_action(int act, int arg)
     switch (act)
     {
     case ACT_REFRESH: refresh(); break;
-    case ACT_ACCOUNTS: { HMENU m = CreatePopupMenu(); account_menu(m); pop_menu(m, g_set); return; }
-    case ACT_GOOGLE: if (google_on()) google_menu(); else start_google(L"--login"); return;
+    case ACT_TAB: settings_tab(arg); return;
+    case ACT_ADD: room_reset(); pick_open(1); return;
+    case ACT_DROP: if (arg < g_nlogins) drop_account(arg); return;
+    case ACT_CODE_SHOW:
+    case ACT_CODE_COPY:
+    case ACT_JOIN:
+    case ACT_ASK_GO:
+    case ACT_KICK:
+    case ACT_LEAVE: room_action(act, arg); return;
+    case ACT_GOOGLE: set_open(0); settings_open(g_inst_handle, 1); show_windows(); return;
+    case ACT_GOOGLE_LOGIN: room_reset(); start_google(L"--login"); return;
+    case ACT_GOOGLE_LOGOUT: if (room_confirm(TR(L"구글 연결을 끊을까요?\n이 PC의 사용량이 함께 보기에서 지워져요.", L"Disconnect Google?\nThis PC's usage is removed from shared views."))) start_google(L"--logout"); return;
+    case ACT_LOGIN: add_account(); if (g_set) { settings_repaint(); return; } break;
     case ACT_ADD_ACCOUNT: if (arg < g_nlogins) { account_set(&g_logins[arg]); account_shown(); } return;
-    case ACT_SETTINGS: set_open(0); settings_open(g_inst_handle); show_windows(); return;
+    case ACT_SETTINGS: set_open(0); settings_open(g_inst_handle, 0); show_windows(); return;
     case ACT_CHIP: if (arg < g_view.np) { set_edit(g_edit_name, g_view.pp[arg].name); SetFocus(g_edit_name); } return;
     case ACT_FREE:
         g_free = !g_free;
@@ -576,6 +634,14 @@ static void do_action(int act, int arg)
 static void scroll(HWND w, int delta)
 {
     static int left;
+    if (w == g_set && g_set_tab)
+    {
+        g_room_scroll -= delta / 4;
+        if (g_room_scroll > g_room_over) g_room_scroll = g_room_over;
+        if (g_room_scroll < 0) g_room_scroll = 0;
+        InvalidateRect(w, NULL, FALSE);
+        return;
+    }
     int *first = w == g_set ? &g_who_first : &g_first, old = *first;
     left += delta;
     int steps = left / 60;
@@ -855,25 +921,29 @@ static void tick(void)
     DWORD now = GetTickCount(), gap = g_open || mini_shown() ? 60000 : 120000;
     if (g_child && WaitForSingleObject(g_child, 0) == WAIT_OBJECT_0) { CloseHandle(g_child); g_child = NULL; }
     check_installer();
-    if (!g_account[0] && !g_fixed)
-    {
-        int n = g_nlogins;
-        find_logins();
-        if (n != g_nlogins) redraw();
-        set_pace();
-        return;
-    }
-    if (g_wait_view && now - g_wait_view > 45000) g_wait_view = 0;
+    check_adder();
+    check_sharer();
     if ((g_set || g_open) && !g_fixed)
     {
         Google was = g_google;
         google_load();
-        if (strcmp(was.refresh, g_google.refresh) != 0 || strcmp(was.email, g_google.email) != 0 || was.dead != g_google.dead)
+        if (strcmp(was.refresh, g_google.refresh) != 0 || strcmp(was.email, g_google.email) != 0 || was.dead != g_google.dead || room_load())
         {
             if (g_set) InvalidateRect(g_set, NULL, FALSE);
             else redraw();
         }
     }
+    if (!g_account[0] && !g_fixed)
+    {
+        wchar_t exe[PATH_CAP];
+        int n = g_nlogins, had = g_have_codex;
+        list_logins();
+        g_have_codex = codex_exe(exe);
+        if (n != g_nlogins || had != g_have_codex) { redraw(); if (g_set) InvalidateRect(g_set, NULL, FALSE); }
+        set_pace();
+        return;
+    }
+    if (g_wait_view && now - g_wait_view > 45000) g_wait_view = 0;
     if (view_load()) { update_icon(NIM_MODIFY); settings_fit(); }
     i64 age = now_ms() - g_view.at;
     if (!g_child && (age < 0 || age > gap) && (!g_child_at || now - g_child_at > gap)) start_pull();
@@ -897,21 +967,35 @@ static LRESULT CALLBACK tray_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
     if (msg == WM_TIMER && w == g_tray && wp == HOVER_TIMER) { hover_step(); return 0; }
     if (msg == WM_TIMER && w == g_tray && wp == FOLD_TIMER) { fold_step(); return 0; }
     if (msg == WM_TIMER && (w == g_mini || w == g_full)) { slide_step(); return 0; }
+    if (msg == WM_TIMER && g_set && w == g_set)
+    {
+        KillTimer(w, wp);
+        g_copied = 0;
+        InvalidateRect(w, NULL, FALSE);
+        return 0;
+    }
     if (msg == WM_TIMER) { tick(); return 0; }
+    if (msg == WM_COMMAND && w == g_tray) { do_action(LOWORD(wp), 0); return 0; }
     if (g_set && w == g_set)
     {
         if (msg == WM_PAINT) { settings_paint(w); return 0; }
         if (msg == WM_ERASEBKGND) return 1;
+        if (msg == WM_MOUSELEAVE) { code_hover(0); return 0; }
+        if (msg == WM_MOUSEMOVE)
+        {
+            const Hit *h = hit_at((short)LOWORD(lp), (short)HIWORD(lp));
+            code_hover(h && h->act == ACT_CODE_COPY);
+        }
         if (msg == WM_MOVE) redraw();
-        if (msg == WM_LBUTTONDOWN && !hit_at((short)LOWORD(lp), (short)HIWORD(lp))) { ReleaseCapture(); SendMessageW(w, WM_NCLBUTTONDOWN, HTCAPTION, 0); return 0; }
-        if (msg == WM_COMMAND && LOWORD(wp) == IDOK) { do_action(ACT_SAVE, 0); return 0; }
+        if (msg == WM_LBUTTONDOWN && !hit_at((short)LOWORD(lp), (short)HIWORD(lp))) { pick_open(0); ReleaseCapture(); SendMessageW(w, WM_NCLBUTTONDOWN, HTCAPTION, 0); return 0; }
+        if (msg == WM_COMMAND && LOWORD(wp) == IDOK) { do_action(g_set_tab ? ACT_ASK_GO : ACT_SAVE, 0); return 0; }
         if (msg == WM_COMMAND && LOWORD(wp) == IDCANCEL) { settings_close(); show_windows(); return 0; }
-        if (msg == WM_COMMAND && HIWORD(wp) == EN_CHANGE) { g_set_error = NULL; InvalidateRect(w, NULL, FALSE); return 0; }
+        if (msg == WM_COMMAND && HIWORD(wp) == EN_CHANGE) { g_set_error = NULL; if (g_set_tab && g_ask) g_room_note = NULL; InvalidateRect(w, NULL, FALSE); return 0; }
         if (msg == WM_CTLCOLOREDIT)
         {
             SetTextColor((HDC)wp, RGB(0xF2, 0xF3, 0xF5));
-            SetBkColor((HDC)wp, RGB(0x2B, 0x2D, 0x31));
-            return (LRESULT)g_edit_brush;
+            SetBkColor((HDC)wp, (HWND)lp == g_edit_ask ? RGB(0x17, 0x18, 0x1A) : RGB(0x2B, 0x2D, 0x31));
+            return (LRESULT)((HWND)lp == g_edit_ask ? g_ask_brush : g_edit_brush);
         }
     }
     if (msg == WM_MOUSEMOVE && !g_hovering && !g_set && (w == g_mini || w == g_full || w == g_tab))
@@ -945,7 +1029,10 @@ static LRESULT CALLBACK tray_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
         if (msg == WM_LBUTTONUP)
         {
             const Hit *h = hit_at((short)LOWORD(lp), (short)HIWORD(lp));
-            if (h) do_action(h->act, h->arg);
+            if (!h || h->act == ACT_NONE) return 0;
+            int act = h->act, arg = h->arg;
+            if (act != ACT_LOGIN) pick_open(0);
+            do_action(act, arg);
             return 0;
         }
         if (msg == WM_SETCURSOR && (HWND)wp == w)
@@ -953,7 +1040,8 @@ static LRESULT CALLBACK tray_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
             POINT p;
             GetCursorPos(&p);
             ScreenToClient(w, &p);
-            SetCursor(LoadCursorW(NULL, (LPCWSTR)(hit_at(p.x, p.y) ? IDC_HAND : IDC_ARROW)));
+            const Hit *h = hit_at(p.x, p.y);
+            SetCursor(LoadCursorW(NULL, (LPCWSTR)(h && h->act != ACT_NONE ? IDC_HAND : IDC_ARROW)));
             return TRUE;
         }
     }
@@ -1021,6 +1109,7 @@ static int tray_main(HINSTANCE inst)
     g_tab = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_LAYERED | WS_EX_NOACTIVATE, wc.lpszClassName, L"Ebbmark tab", WS_POPUP, 0, 0, 0, 0, NULL, NULL, inst, NULL);
     g_note = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_LAYERED | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT, wc.lpszClassName, L"Ebbmark note", WS_POPUP, 0, 0, 0, 0, NULL, NULL, inst, NULL);
     if (!g_tray || !g_full || !g_mini || !g_ghost || !g_tab || !g_note) return 1;
+    if (installed()) register_app();
     ui_load();
     view_load();
     update_icon(NIM_ADD);

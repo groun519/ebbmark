@@ -2,6 +2,8 @@
 
 1 ICON "../assets/icon.ico"
 
+2 RCDATA "../build/settings.txt"
+
 1 VERSIONINFO
 BEGIN
     BLOCK "StringFileInfo"

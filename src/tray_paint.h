@@ -22,7 +22,7 @@
 #define WHO_SHOWN -2
 #define MAX_HITS 64
 
-enum { ACT_NONE, ACT_REFRESH, ACT_PIN, ACT_SAVE, ACT_BACK, ACT_CHIP, ACT_SHOW, ACT_WHO, ACT_FREE, ACT_SHAPE, ACT_LANG, ACT_SETTINGS, ACT_NOTES, ACT_INSTALL, ACT_PERSON, ACT_OTHER, ACT_OPEN, ACT_EXIT, ACT_ACCOUNTS, ACT_ADD_ACCOUNT, ACT_GOOGLE };
+enum { ACT_NONE, ACT_REFRESH, ACT_PIN, ACT_SAVE, ACT_BACK, ACT_CHIP, ACT_SHOW, ACT_WHO, ACT_FREE, ACT_SHAPE, ACT_LANG, ACT_SETTINGS, ACT_NOTES, ACT_INSTALL, ACT_PERSON, ACT_OTHER, ACT_OPEN, ACT_EXIT, ACT_ADD_ACCOUNT, ACT_GOOGLE, ACT_GOOGLE_LOGIN, ACT_GOOGLE_LOGOUT, ACT_LOGIN, ACT_TAB, ACT_ADD, ACT_DROP, ACT_CODE_SHOW, ACT_CODE_COPY, ACT_JOIN, ACT_ASK_GO, ACT_KICK, ACT_LEAVE };
 enum { SHOW_TOTAL = 1, SHOW_RESET = 2, SHOW_BAR = 4, SHOW_ME = 8, SHOW_OTHERS = 16, SHOW_RUNOUT = 32 };
 enum { WHO_HIDE, WHO_DOT, WHO_BAR };
 enum { UPD_IDLE, UPD_INSTALLING, UPD_FAILED };
@@ -48,6 +48,9 @@ static float g_paint_w;
 static u64 g_expanded[16];
 static DWORD g_wait_view;
 static char g_upd_error[200];
+static HANDLE g_adder;
+static const char *g_add_error;
+static int g_have_codex;
 static void *f_big, *f_name, *f_text, *f_small, *f_icon, *f_chev, *f_num, *f_num3, *g_dash;
 
 static int view_load(void)
@@ -107,7 +110,7 @@ static int view_load(void)
     }
     s_free(&s);
     g_wait_view = 0;
-    if (!g_fixed) find_logins();
+    if (!g_fixed) list_logins();
     g_signed_out = !g_fixed && login_index(g_account) < 0;
     return 1;
 }
@@ -274,13 +277,15 @@ static float paint_header(float y)
     draw_text(ICON_REFRESH, f_icon, g_wait_view ? C_ALLOC : C_TEXT2, x, y + 2, 24, 20, 1);
     add_hit(x, y - 3, 24, 25, ACT_REFRESH, 0);
     i64 age = (now_ms() - g_view.at) / 60000;
+    int lost = g_signed_out && g_account[0] && !g_wait_view;
     if (g_wait_view) lstrcpyA(t, TR("갱신 중", "Updating"));
+    else if (lost) lstrcpyA(t, g_adder ? TR("로그인 중", "Signing in") : TR("로그인 필요", "Sign in needed"));
     else if (!g_view.at) t[0] = 0;
-    else if (g_signed_out) lstrcpyA(t, TR("로그인 필요", "Sign in needed"));
     else if (age < 1) lstrcpyA(t, TR("방금 갱신", "Just updated"));
     else if (age < 60) sprintf(t, TR("%d분 전 갱신", "Updated %dm ago"), (int)age);
     else sprintf(t, TR("%d시간 전 갱신", "Updated %dh ago"), (int)(age / 60));
-    draw_text(t, f_small, C_TEXT3, x - 100, y + 2, 102, 17, 2);
+    draw_text(t, f_small, lost ? C_WARN : C_TEXT3, x - 100, y + 2, 102, 17, 2);
+    if (lost) add_hit(x - 90, y - 3, 90, 25, ACT_LOGIN, 0);
     if (g_upd == UPD_FAILED && has_update()) { draw_text(g_upd_error, f_small, C_WARN, 14, y + 24, FULL_W - 28, 17, 0); y += 20; }
     return y + 24;
 }
@@ -415,7 +420,13 @@ static float paint_list(float y, float room)
 static float paint_register(float y)
 {
     const float L = 16, W = FULL_W - 32;
-    draw_text(g_nlogins ? TR("어떤 Codex 계정을 볼까요?", "Which Codex account should be shown?") : TR("Codex에 로그인하면 여기에 계정이 나와요.", "Sign in to Codex to see your account here."), f_text, C_TEXT2, L - 2, y + 4, W, 20, 0);
+    const char *ask = g_adder ? TR("브라우저에서 Codex 계정에 로그인해 주세요.", "Sign in to your Codex account in the browser.")
+                      : g_nlogins ? TR("어떤 Codex 계정을 볼까요?", "Which Codex account should be shown?")
+                      : g_have_codex ? TR("볼 Codex 계정으로 로그인해 주세요.", "Sign in to the Codex account you want to see.")
+                                     : TR("먼저 Codex를 설치해 주세요.", "Please install Codex first.");
+    const char *more = !g_have_codex ? TR("Codex 받기", "Get Codex")
+                       : g_nlogins ? TR("계정 추가", "Add account") : TR("Codex 로그인", "Sign in to Codex");
+    draw_text(ask, f_text, C_TEXT2, L - 2, y + 4, W, 20, 0);
     y += 32;
     for (int i = 0; i < g_nlogins; i++, y += 40)
     {
@@ -423,7 +434,14 @@ static float paint_register(float y)
         draw_text(g_logins[i].email, f_name, C_TEXT1, L + 8, y + 5, W - 16, 22, 1);
         add_hit(L, y, W, 32, ACT_ADD_ACCOUNT, i);
     }
-    return y + 4;
+    fill_round(L, y, W, 32, 6, g_nlogins || g_adder ? C_ALLOC : C_GREEN);
+    draw_text(more, f_name, C_TEXT1, L + 8, y + 5, W - 16, 22, 1);
+    add_hit(L, y, W, 32, ACT_LOGIN, 0);
+    y += 40;
+    if (g_add_error) draw_text(g_add_error, f_small, C_WARN, L - 2, y, W + 4, 16, 0);
+    else if (g_have_codex) draw_text(TR("평소 쓰는 Codex의 로그인은 바뀌지 않아요.", "Your usual Codex sign-in stays as it is."), f_small, C_TEXT3, L - 2, y, W + 4, 16, 0);
+    else return y + 2;
+    return y + 26;
 }
 
 static float paint_full(float H)

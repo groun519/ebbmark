@@ -7,13 +7,14 @@ import { fileURLToPath } from 'node:url';
 const root = dirname(fileURLToPath(import.meta.url));
 const at = (...p) => join(root, ...p);
 const step = process.argv[2];
+const pre = process.argv.includes('--pre');
+const given = process.argv.slice(3).filter(a => a !== '--pre');
 const version = fs.readFileSync(at('version.txt'), 'utf8').trim();
 const readJson = (p, d) => (fs.existsSync(p) ? JSON.parse(fs.readFileSync(p, 'utf8').replace(/^﻿/, '')) : d);
 const repo = 'groun519/ebbmark';
 const keyPath = at('secret', 'update.key.pem');
 const historyPath = at('releases.json');
 const out = at('dist', 'release');
-const zip = `Ebbmark-v${version}.zip`;
 
 function prepare() {
   if (!fs.existsSync(keyPath)) {
@@ -42,7 +43,6 @@ function pack(notes) {
   fs.mkdirSync(out, { recursive: true });
   fs.writeFileSync(join(out, 'update.json'), JSON.stringify({ ver: version, notes: text, sig }));
   fs.writeFileSync(join(out, 'Ebbmark.exe'), exe);
-  fs.copyFileSync(at('dist', zip), join(out, zip));
   fs.writeFileSync(join(out, 'notes.md'), notes.map(n => '- ' + n).join('\n') + '\n');
   console.log(`packed v${version} in ${out}`);
 }
@@ -50,20 +50,15 @@ function pack(notes) {
 function assertNoSecrets() {
   const values = readJson(at('secret', 'setup.values.json'), {});
   const secrets = Object.values(values).map(String).filter(v => v.length >= 8);
-  const pkg = at('dist', 'Ebbmark');
-  for (const f of fs.readdirSync(pkg, { recursive: true })) {
-    const p = join(pkg, f);
-    if (!fs.statSync(p).isFile()) continue;
-    const data = fs.readFileSync(p);
-    if (secrets.some(v => data.includes(v))) throw new Error(`refusing to publish: ${f} contains a private value`);
-  }
+  const data = fs.readFileSync(join(out, 'Ebbmark.exe'));
+  if (secrets.some(v => data.includes(v))) throw new Error('refusing to publish: Ebbmark.exe contains a private value');
 }
 
 function publish(notes) {
   pack(notes);
   assertNoSecrets();
-  execFileSync('gh', ['release', 'create', `v${version}`, '--repo', repo, '--title', `Ebbmark v${version}`, '--notes-file', join(out, 'notes.md'),
-    join(out, zip), join(out, 'Ebbmark.exe'), join(out, 'update.json')], { stdio: 'inherit' });
+  execFileSync('gh', ['release', 'create', `v${version}`, '--repo', repo, '--title', `Ebbmark v${version}`, ...(pre ? ['--prerelease'] : []), '--notes-file', join(out, 'notes.md'),
+    join(out, 'Ebbmark.exe'), join(out, 'update.json')], { stdio: 'inherit' });
   const history = readJson(historyPath, []).filter(r => r.version !== version);
   history.unshift({ version, date: new Date().toLocaleDateString('sv-SE'), notes });
   fs.writeFileSync(historyPath, JSON.stringify(history, null, 2));
@@ -71,6 +66,6 @@ function publish(notes) {
 }
 
 if (step === 'build') build();
-else if (step === 'pack') pack(process.argv.slice(3));
-else if (step === 'publish') publish(process.argv.slice(3));
-else console.log('usage: node release.mjs build | pack "change 1" "change 2" | publish "change 1" "change 2"');
+else if (step === 'pack') pack(given);
+else if (step === 'publish') publish(given);
+else console.log('usage: node release.mjs build | pack "change 1" "change 2" | publish [--pre] "change 1" "change 2"');

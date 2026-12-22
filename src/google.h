@@ -2,20 +2,11 @@
 #include "google_key.h"
 
 #define GOOGLE_FILE L"google.bin"
-#define PEERS_FILE L"peers.tsv"
 #define LOGIN_WAIT_MS 300000
-#define PEER_KEEP_MS (30 * DAY_MS)
-#define UPLOAD_KEEP_MS HOUR_MS
-#define DRIVE_BOUNDARY "ebbmark-part"
 
-typedef struct { char refresh[512], email[96], access[2600]; i64 until; int dead; } Google;
-typedef struct { char id[96], name[64], stamp[40]; Str text; int seen; } Peer;
+typedef struct { char refresh[512], email[96], access[2600]; i64 until; int dead, old; } Google;
 
 static Google g_google;
-static Peer *g_peers;
-static int g_npeers;
-static u64 g_sent;
-static i64 g_sent_at;
 static HINTERNET g_drive;
 
 typedef BOOL(WINAPI *Protect_t)(DATA_BLOB *, LPCWSTR, DATA_BLOB *, PVOID, void *, DWORD, DATA_BLOB *);
@@ -34,34 +25,25 @@ static int seal(const char *name, const char *data, size_t n, Str *out)
 
 static int google_ready(void) { return GOOGLE_ID[0] != 0; }
 
-static int google_read(void)
+static int google_load(void)
 {
     wchar_t path[PATH_CAP];
     Str raw = {0}, s = {0};
-    char *f[5];
+    char *f[6];
+    int n = 0;
     memset(&g_google, 0, sizeof g_google);
     wpath(path, g_data, GOOGLE_FILE);
-    if (read_file(path, &raw) && raw.n && seal("CryptUnprotectData", raw.p, raw.n, &s) && split(s.p, f, 5) == 5)
+    if (read_file(path, &raw) && raw.n && seal("CryptUnprotectData", raw.p, raw.n, &s) && (n = split(s.p, f, 6)) >= 5)
     {
         lstrcpynA(g_google.refresh, f[0], sizeof g_google.refresh);
         lstrcpynA(g_google.email, f[1], sizeof g_google.email);
         lstrcpynA(g_google.access, f[2], sizeof g_google.access);
         g_google.until = _atoi64(f[3]);
-        g_google.dead = atoi(f[4]);
+        g_google.old = n < 6;
+        g_google.dead = g_google.old || atoi(f[4]);
     }
     s_free(&raw);
     s_free(&s);
-    return g_google.refresh[0] != 0;
-}
-
-static int other_account(void)
-{
-    return strchr(g_mine.email, '@') && g_google.email[0] && _stricmp(g_mine.email, g_google.email) != 0;
-}
-
-static int google_load(void)
-{
-    if (google_read() && other_account()) memset(&g_google, 0, sizeof g_google);
     return g_google.refresh[0] != 0;
 }
 
@@ -73,7 +55,7 @@ static int google_save(void)
     s_cat(&s, g_google.email);
     s_cat(&s, "\t");
     s_cat(&s, g_google.access);
-    s_fmt(&s, "\t%I64d\t%d", g_google.until, g_google.dead);
+    s_fmt(&s, "\t%I64d\t%d\t2", g_google.until, g_google.dead);
     int ok = seal("CryptProtectData", s.p, s.n, &raw) && write_atomic(GOOGLE_FILE, raw.p, raw.n);
     s_free(&s);
     s_free(&raw);
@@ -148,173 +130,25 @@ static const char *google_access(void)
     return err;
 }
 
-static int drive(const char *method, const char *path, const char *ctype, const char *body, size_t n, Str *out)
+static int google_call(const char *host, HINTERNET *conn, const char *method, const char *path, const char *body, Str *out)
 {
     static HINTERNET inet;
     Str h = {0};
     if (!net_load()) return 0;
     if (!inet) inet = pOpen("Ebbmark/" VERSION, INTERNET_OPEN_TYPE_PRECONFIG, NULL, NULL, 0);
-    if (inet && !g_drive) g_drive = pConnect(inet, "www.googleapis.com", INTERNET_DEFAULT_HTTPS_PORT, NULL, NULL, INTERNET_SERVICE_HTTP, 0, 0);
-    if (!g_drive) return 0;
+    if (inet && !*conn) *conn = pConnect(inet, host, INTERNET_DEFAULT_HTTPS_PORT, NULL, NULL, INTERNET_SERVICE_HTTP, 0, 0);
+    if (!*conn) return 0;
     s_cat(&h, "Authorization: Bearer ");
     s_cat(&h, g_google.access);
-    s_cat(&h, "\r\n");
-    if (ctype) { s_cat(&h, "Content-Type: "); s_cat(&h, ctype); s_cat(&h, "\r\n"); }
-    int st = http_on(g_drive, method, path, h.p, body, n, out);
+    s_cat(&h, body ? "\r\nContent-Type: application/json\r\n" : "\r\n");
+    int st = http_on(*conn, method, path, h.p, body, body ? strlen(body) : 0, out);
     s_free(&h);
     return st;
 }
 
-static Peer *peer_find(const char *id)
-{
-    for (int i = 0; i < g_npeers; i++)
-        if (strcmp(g_peers[i].id, id) == 0) return &g_peers[i];
-    return NULL;
-}
+static int drive(const char *method, const char *path, const char *body, Str *out) { return google_call("www.googleapis.com", &g_drive, method, path, body, out); }
 
-static Peer *peer_add(const char *id, const char *name, const char *stamp)
-{
-    g_peers = (Peer *)realloc(g_peers, sizeof(Peer) * (g_npeers + 1));
-    Peer *p = &g_peers[g_npeers++];
-    memset(p, 0, sizeof *p);
-    lstrcpynA(p->id, id, sizeof p->id);
-    lstrcpynA(p->name, name, sizeof p->name);
-    lstrcpynA(p->stamp, stamp, sizeof p->stamp);
-    return p;
-}
-
-static void peers_load(void)
-{
-    wchar_t path[PATH_CAP];
-    Str s = {0};
-    wpath(path, g_store, PEERS_FILE);
-    if (read_file(path, &s))
-        for (char *line = s.p, *next; line && *line; line = next)
-        {
-            char *f[5];
-            next = strchr(line, '\n');
-            if (next) *next++ = 0;
-            int n = split(line, f, 5);
-            if (line[0] == 'S' && n >= 3) { g_sent = _strtoui64(f[1], NULL, 10); g_sent_at = _atoi64(f[2]); }
-            else if (line[0] == 'P' && n >= 5) s_cat(&peer_add(f[1], f[2], f[3])->text, f[4]);
-        }
-    s_free(&s);
-}
-
-static void peers_save(void)
-{
-    Str s = {0};
-    s_fmt(&s, "S\t%I64u\t%I64d\n", g_sent, g_sent_at);
-    for (int i = 0; i < g_npeers; i++)
-    {
-        Peer *p = &g_peers[i];
-        if (!p->text.n) continue;
-        s_fmt(&s, "P\t%s\t%s\t%s\t", p->id, p->name, p->stamp);
-        view_text(&s, p->text.p);
-        s_cat(&s, "\n");
-    }
-    write_in(g_store, PEERS_FILE, s.p, s.n);
-    s_free(&s);
-}
-
-static void drive_prefix(char *out) { sprintf(out, "%08x%08x-", (unsigned)(fnv64(g_account, strlen(g_account)) >> 32), (unsigned)fnv64(g_account, strlen(g_account))); }
-
-static void drive_delete(const char *id)
-{
-    char path[200];
-    _snprintf(path, sizeof path - 1, "/drive/v3/files/%s", id);
-    path[sizeof path - 1] = 0;
-    drive("DELETE", path, NULL, NULL, 0, NULL);
-}
-
-static u64 payload_mark(const char *payload)
-{
-    Str s = {0}, v = {0};
-    static const char *TEXTS[] = {"name", "device", "ver"};
-    for (int i = 0; i < 3; i++)
-        if (j_get_str(payload, TEXTS[i], &v)) { s_cat(&s, v.p); s_cat(&s, "|"); }
-    const char *e, *a = j_get_raw(payload, "alloc", &e);
-    s_fmt(&s, "%I64d|%.0f|%.2f|%.1f|%.2f|%.2f", (i64)j_get_num(payload, "cycleEnd"), j_get_num(payload, "units"), j_get_num(payload, "pct"), j_get_num(payload, "weekly"), j_get_num(payload, "chat"), a ? strtod(a, NULL) : -1.0);
-    u64 h = fnv64(s.p, s.n);
-    s_free(&s);
-    s_free(&v);
-    return h;
-}
-
-static const char *drive_send(const char *payload, const char *name, const char *id, i64 now)
-{
-    char path[200];
-    Str body = {0};
-    u64 mark = payload_mark(payload);
-    int st;
-    if (id[0] && mark == g_sent && now - g_sent_at < UPLOAD_KEEP_MS) return NULL;
-    if (id[0])
-    {
-        _snprintf(path, sizeof path - 1, "/upload/drive/v3/files/%s?uploadType=media&fields=id", id);
-        path[sizeof path - 1] = 0;
-        st = drive("PATCH", path, "application/json", payload, strlen(payload), NULL);
-    }
-    else
-    {
-        s_cat(&body, "--" DRIVE_BOUNDARY "\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n{\"name\":\"");
-        s_cat(&body, name);
-        s_cat(&body, "\",\"parents\":[\"appDataFolder\"]}\r\n--" DRIVE_BOUNDARY "\r\nContent-Type: application/json\r\n\r\n");
-        s_cat(&body, payload);
-        s_cat(&body, "\r\n--" DRIVE_BOUNDARY "--\r\n");
-        st = drive("POST", "/upload/drive/v3/files?uploadType=multipart&fields=id", "multipart/related; boundary=" DRIVE_BOUNDARY, body.p, body.n, NULL);
-    }
-    s_free(&body);
-    if (st != 200) return "google upload failed";
-    g_sent = mark;
-    g_sent_at = now;
-    return NULL;
-}
-
-static const char *drive_sync(const char *payload, i64 now)
-{
-    char prefix[24], mine[64], my_id[96] = "", path[200];
-    Str out = {0}, id = {0}, name = {0}, stamp = {0};
-    const char *err = google_access(), *e, *fe;
-    if (err) return err;
-    drive_prefix(prefix);
-    _snprintf(mine, sizeof mine, "%s%s", prefix, g_mid);
-    int st = drive("GET", "/drive/v3/files?spaces=appDataFolder&pageSize=1000&orderBy=modifiedTime%20desc&fields=files(id,name,modifiedTime)", NULL, NULL, 0, &out);
-    if (st == 401) { g_google.access[0] = 0; google_save(); }
-    const char *files = st == 200 ? j_get_raw(out.p, "files", &fe) : NULL, *it = files;
-    if (!files || *files != '[') { s_free(&out); return st == 403 ? "google drive refused (is the Drive API on?)" : "google file list failed"; }
-    while (arr_next(&it, &e))
-    {
-        if (!j_get_str(e, "id", &id) || !j_get_str(e, "name", &name) || !j_get_str(e, "modifiedTime", &stamp)) continue;
-        if (!id.n || id.n >= sizeof my_id || strspn(id.p, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_") != id.n) continue;
-        if (strcmp(name.p, mine) == 0) { if (my_id[0]) drive_delete(id.p); else lstrcpyA(my_id, id.p); continue; }
-        if (parse_iso(stamp.p) < now - PEER_KEEP_MS) { drive_delete(id.p); continue; }
-        if (strncmp(name.p, prefix, strlen(prefix)) != 0) continue;
-        Peer *p = peer_find(id.p);
-        if (p && p->text.n && strcmp(p->stamp, stamp.p) == 0) { p->seen = 1; continue; }
-        if (!p) p = peer_add(id.p, name.p, "");
-        p->seen = 1;
-        Str text = {0};
-        _snprintf(path, sizeof path - 1, "/drive/v3/files/%s?alt=media", id.p);
-        path[sizeof path - 1] = 0;
-        if (drive("GET", path, NULL, NULL, 0, &text) == 200 && text.n && text.p[0] == '{')
-        {
-            s_free(&p->text);
-            p->text = text;
-            lstrcpynA(p->stamp, stamp.p, sizeof p->stamp);
-        }
-        else s_free(&text);
-    }
-    int w = 0;
-    for (int i = 0; i < g_npeers; i++)
-        if (g_peers[i].seen) g_peers[w++] = g_peers[i];
-    g_npeers = w;
-    err = drive_send(payload, mine, my_id, now);
-    s_free(&out);
-    s_free(&id);
-    s_free(&name);
-    s_free(&stamp);
-    return err;
-}
+#include "share.h"
 
 static int sha256(const char *data, size_t n, unsigned char *hash)
 {
@@ -427,6 +261,8 @@ static const char *login_finish(const char *code, const char *verifier, const ch
 {
     Str form = {0}, out = {0}, v = {0};
     const char *err = NULL, *e;
+    static Google old, next;
+    old = google_load() ? g_google : next;
     form_field(&form, "code", code);
     form_field(&form, "client_id", GOOGLE_ID);
     form_field(&form, "client_secret", GOOGLE_SECRET);
@@ -439,12 +275,19 @@ static const char *login_finish(const char *code, const char *verifier, const ch
     else
     {
         lstrcpyA(g_google.refresh, v.p);
-        int st = drive("GET", "/drive/v3/about?fields=user(emailAddress)", NULL, NULL, 0, &out);
+        int st = drive("GET", "/drive/v3/about?fields=user(emailAddress)", NULL, &out);
         const char *user = st == 200 ? j_get_raw(out.p, "user", &e) : NULL;
         if (user && j_get_str(user, "emailAddress", &v)) lstrcpynA(g_google.email, v.p, sizeof g_google.email);
         if (st == 403) err = TR("드라이브 권한이 없어요. 로그인할 때 권한을 허용해 주세요.", "Drive access is missing. Please allow it when signing in.");
-        else if (other_account()) err = TR("Codex 계정과 다른 구글 계정이에요. Codex와 같은 계정으로 로그인해 주세요.", "This is not the account you use for Codex. Please sign in with the same account.");
-        else if (!google_save()) err = TR("로그인 정보를 저장하지 못했어요.", "Could not save the sign-in.");
+        else if (old.refresh[0] && (old.old || (g_google.email[0] && _stricmp(old.email, g_google.email) != 0)))
+        {
+            next = g_google;
+            g_google = old;
+            google_forget();
+            g_google = next;
+            rooms_clear();
+        }
+        if (!err && !google_save()) err = TR("로그인 정보를 저장하지 못했어요.", "Could not save the sign-in.");
         if (st != 200)
         {
             char msg[64];
@@ -458,8 +301,12 @@ static const char *login_finish(const char *code, const char *verifier, const ch
     return err;
 }
 
-static int login_main(void)
+static int login_main(const char *cmd)
 {
+    char join[96] = "";
+    const char *arg = strstr(cmd, "--join ");
+    if (arg) sscanf(arg + 7, "%95s", join);
+    if (arg && !id_ok(join)) return 1;
     HANDLE stop = CreateEventW(NULL, TRUE, FALSE, L"Local\\EbbmarkLoginStop");
     SetEvent(stop);
     HANDLE mutex = CreateMutexW(NULL, FALSE, L"Local\\EbbmarkLogin");
@@ -467,6 +314,8 @@ static int login_main(void)
     if (held != WAIT_OBJECT_0 && held != WAIT_ABANDONED) return 1;
     ResetEvent(stop);
     load_config();
+    google_load();
+    if (arg && !g_account[0]) return 1;
     char verifier[65], state[33], challenge[48], redirect[64];
     unsigned char hash[32];
     wchar_t wide[2048];
@@ -476,21 +325,29 @@ static int login_main(void)
     if (!google_ready() || ls == INVALID_SOCKET || !random_hex(verifier) || !random_hex(verifier + 32) || !random_hex(state) || !sha256(verifier, 64, hash)) return 1;
     base64url(hash, 32, challenge);
     sprintf(redirect, "http://127.0.0.1:%d", port);
-    s_cat(&url, "https://accounts.google.com/o/oauth2/v2/auth?response_type=code&access_type=offline&prompt=consent&code_challenge_method=S256");
+    s_cat(&url, "https://accounts.google.com/o/oauth2/v2/auth?response_type=code&access_type=offline&code_challenge_method=S256");
     form_field(&url, "client_id", GOOGLE_ID);
     form_field(&url, "redirect_uri", redirect);
-    form_field(&url, "scope", "https://www.googleapis.com/auth/drive.appdata");
+    form_field(&url, "scope", "https://www.googleapis.com/auth/drive.file");
+    form_field(&url, "prompt", arg ? "consent" : "select_account consent");
+    if (arg)
+    {
+        form_field(&url, "trigger_onepick", "true");
+        form_field(&url, "file_ids", join);
+        if (g_google.email[0]) form_field(&url, "login_hint", g_google.email);
+    }
     form_field(&url, "code_challenge", challenge);
     form_field(&url, "state", state);
-    if (strchr(g_mine.email, '@')) form_field(&url, "login_hint", g_mine.email);
     if (!to_wide(url.p, wide, 2048) || (INT_PTR)ShellExecuteW(NULL, L"open", wide, NULL, NULL, SW_SHOWNORMAL) <= 32) return 1;
     SOCKET s = login_answer(ls, state, stop, &code);
     closesocket(ls);
     if (s == INVALID_SOCKET) return 1;
     const char *err = code.n ? login_finish(code.p, verifier, redirect) : TR("로그인을 취소했어요.", "Sign-in was cancelled.");
-    page_head(&b, TR("Ebbmark 구글 연결", "Ebbmark Google sync"));
+    if (!err && arg) err = share_join(join);
+    page_head(&b, arg ? TR("Ebbmark 초대", "Ebbmark invitation") : TR("Ebbmark 구글 연결", "Ebbmark Google link"));
     s_cat(&b, "<p>");
-    html(&b, err ? err : TR("연결됐어요. 이 창은 닫아도 돼요.\n다른 PC에서도 같은 구글 계정으로 로그인하면 합쳐져요.", "Connected. You can close this window.\nSign in with the same Google account on your other PCs to combine them."));
+    html(&b, err ? err : arg ? TR("들어갔어요. 이 창은 닫아도 돼요.", "You are in. You can close this window.")
+                             : TR("연결됐어요. 이 창은 닫아도 돼요.\n다른 PC에서도 같은 구글 계정으로 로그인하면 합쳐져요.", "Connected. You can close this window.\nSign in with the same Google account on your other PCs to combine them."));
     s_cat(&b, "</p></main>");
     respond(s, 200, "text/html", &b);
     closesocket(s);
@@ -499,29 +356,15 @@ static int login_main(void)
     return err != NULL;
 }
 
-static int own_file(const char *name)
-{
-    const char *dash = strrchr(name, '-');
-    return dash && strcmp(dash + 1, g_mid) == 0;
-}
-
 static int logout_main(void)
 {
     wchar_t path[PATH_CAP];
-    Str out = {0}, id = {0}, name = {0};
-    const char *e, *fe;
     load_config();
-    if (!google_read()) return 0;
-    if (!google_access() && drive("GET", "/drive/v3/files?spaces=appDataFolder&pageSize=1000&fields=files(id,name)", NULL, NULL, 0, &out) == 200)
-    {
-        const char *it = j_get_raw(out.p, "files", &fe);
-        while (it && arr_next(&it, &e))
-            if (j_get_str(e, "id", &id) && j_get_str(e, "name", &name) && own_file(name.p)) drive_delete(id.p);
-    }
+    if (!google_load()) return 0;
+    google_forget();
     wpath(path, g_data, GOOGLE_FILE);
     DeleteFileW(path);
-    wpath(path, g_store, PEERS_FILE);
-    DeleteFileW(path);
+    rooms_clear();
     ask_refresh();
     return 0;
 }

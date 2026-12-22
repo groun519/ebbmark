@@ -1054,7 +1054,7 @@ static int process_file(const char *path, i64 size, i64 mtime)
 }
 
 typedef DWORD(WINAPI *GetFinalPathNameByHandleW_t)(HANDLE, LPWSTR, DWORD, DWORD);
-typedef struct { wchar_t path[PATH_CAP]; int live; } Dir;
+typedef struct { wchar_t path[PATH_CAP]; int live, own; } Dir;
 static Dir g_dirs[16];
 static int g_ndirs, g_prepass;
 
@@ -1078,7 +1078,10 @@ static void add_dir(const wchar_t *root, const wchar_t *name, int live)
     if (lstrlenW(p) >= PATH_CAP - 300) return;
     for (int i = 0; i < g_ndirs; i++)
         if (lstrcmpiW(g_dirs[i].path, p) == 0) return;
-    if (g_ndirs < 16) { lstrcpyW(g_dirs[g_ndirs].path, p); g_dirs[g_ndirs++].live = live; }
+    if (g_ndirs == 16) return;
+    lstrcpyW(g_dirs[g_ndirs].path, p);
+    g_dirs[g_ndirs].own = 0;
+    g_dirs[g_ndirs++].live = live;
 }
 
 static void add_root(const wchar_t *root)
@@ -1087,30 +1090,40 @@ static void add_root(const wchar_t *root)
     add_dir(root, L"archived_sessions", 0);
 }
 
+static void collect_roots(void);
+
+#include "accounts.h"
+
+static void add_homes(const wchar_t *base, const wchar_t *tail, int own)
+{
+    wchar_t p[PATH_CAP], pattern[PATH_CAP];
+    WIN32_FIND_DATAW fd;
+    wpath(pattern, base, L"*");
+    HANDLE h = FindFirstFileW(pattern, &fd);
+    if (h == INVALID_HANDLE_VALUE) return;
+    do
+    {
+        if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) || fd.cFileName[0] == L'.') continue;
+        wpath(p, base, fd.cFileName);
+        lstrcatW(p, tail);
+        if (!own) { add_root(p); continue; }
+        int n = g_ndirs;
+        add_dir(p, L"sessions", 0);
+        if (g_ndirs > n) g_dirs[n].own = 1;
+    } while (FindNextFileW(h, &fd));
+    FindClose(h);
+}
+
 static void collect_roots(void)
 {
     wchar_t v[PATH_CAP], p[PATH_CAP];
     g_ndirs = 0;
     if (GetEnvironmentVariableW(L"CODEX_HOME", v, PATH_CAP)) add_root(v);
     if (GetEnvironmentVariableW(L"USERPROFILE", v, PATH_CAP)) { wpath(p, v, L".codex"); add_root(p); }
-    if (!GetEnvironmentVariableW(L"APPDATA", v, PATH_CAP)) return;
-    wchar_t orca[PATH_CAP], pattern[PATH_CAP];
-    wpath(orca, v, L"orca\\codex-accounts");
-    wpath(pattern, orca, L"*");
-    WIN32_FIND_DATAW fd;
-    HANDLE h = FindFirstFileW(pattern, &fd);
-    if (h == INVALID_HANDLE_VALUE) return;
-    do
-    {
-        if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) || fd.cFileName[0] == L'.') continue;
-        wpath(p, orca, fd.cFileName);
-        lstrcatW(p, L"\\home");
-        add_root(p);
-    } while (FindNextFileW(h, &fd));
-    FindClose(h);
+    if (GetEnvironmentVariableW(L"APPDATA", v, PATH_CAP)) { wpath(p, v, L"orca\\codex-accounts"); add_homes(p, L"\\home", 0); }
+    wpath(p, g_data, CODEX_HOMES);
+    add_homes(p, L"", 1);
 }
-
-#include "accounts.h"
 
 static int walk(const wchar_t *dir, i64 cutoff)
 {
@@ -1301,7 +1314,7 @@ static int write_payload(i64 now)
 {
     load_team_srv();
     choose_team(now);
-    i64 end = cycle_end_at(now);
+    i64 end = solo() && !g_srv_team ? 0 : cycle_end_at(now);
     if (!end)
     {
         save_state(now, now - LOOKBACK_MS);
@@ -1481,6 +1494,8 @@ static int watch_main(int fast)
         if (now >= walk_due)
         {
             walk_due = now + HOUR_MS;
+            HANDLE others = solo() ? spawn(L"--others", IDLE_PRIORITY_CLASS | CREATE_NO_WINDOW) : NULL;
+            if (others) CloseHandle(others);
             collect_roots();
             setup_watches();
             int recent = 0;
@@ -1678,24 +1693,32 @@ static void save_server(i64 cs)
     s_free(&s);
 }
 
-static int load_token(Str *token, Str *account)
+static int take_token(int i, Str *token)
 {
     Str raw = {0}, v = {0};
-    int found = 0;
-    for (int i = 0; i < g_ndirs && !found; i++)
-    {
-        if (!login_file(i, &raw)) continue;
-        const char *te, *tok = j_get_raw(raw.p, "tokens", &te);
-        if (!tok || *tok != '{') continue;
-        if (!j_get_str(tok, "account_id", &v) || strcmp(v.p, g_account) != 0) continue;
-        if (!j_get_str(tok, "access_token", token) || !token->n) continue;
-        s_clear(account);
-        s_cat(account, v.p);
-        found = 1;
-    }
+    const char *te, *tok = login_file(i, &raw) ? j_get_raw(raw.p, "tokens", &te) : NULL;
+    int ok = tok && *tok == '{' && j_get_str(tok, "account_id", &v) && strcmp(v.p, g_account) == 0 && j_get_str(tok, "access_token", token) && token->n;
     s_free(&raw);
     s_free(&v);
-    return found;
+    return ok;
+}
+
+static int load_token(Str *token, Str *account)
+{
+    wchar_t home[PATH_CAP];
+    for (int i = 0; i < g_ndirs; i++)
+    {
+        if (!take_token(i, token)) continue;
+        if (g_dirs[i].own && token_end(token->p) < now_ms() + DAY_MS && login_home(i, home))
+        {
+            codex_refresh(home);
+            if (!take_token(i, token)) continue;
+        }
+        s_clear(account);
+        s_cat(account, g_account);
+        return 1;
+    }
+    return 0;
 }
 
 static int arr_next(const char **p, const char **elem)
@@ -2029,6 +2052,7 @@ typedef struct { UINT32 version; void *callback; BOOL noThread, noCodecs; } Gdip
     X(GdipCreatePath, (INT, void **)) \
     X(GdipResetPath, (void *)) \
     X(GdipAddPathArc, (void *, float, float, float, float, float, float)) \
+    X(GdipAddPathBezier, (void *, float, float, float, float, float, float, float, float)) \
     X(GdipClosePathFigure, (void *)) \
     X(GdipFillPath, (void *, void *, void *)) \
     X(GdipFillRectangle, (void *, void *, float, float, float, float)) \
@@ -2358,6 +2382,7 @@ static void save_net_id(const char *id)
 #include "lang.h"
 #include "update.h"
 #include "view.h"
+#include "codex.h"
 
 static const char *push(const char *payload)
 {
@@ -2574,12 +2599,71 @@ static int first_limit(i64 now)
     return 0;
 }
 
-static int push_main(void)
+static int arg_account(const char *cmd, const char *key)
 {
-    HANDLE mutex = CreateMutexW(NULL, TRUE, L"Local\\EbbmarkPush");
+    char hash[24] = "";
+    const char *p = strstr(cmd, key);
+    return p && sscanf(p + strlen(key), " %23s", hash) == 1 && account_pick(hash);
+}
+
+static int collect_main(const char *cmd)
+{
+    SetPriorityClass(GetCurrentProcess(), PROCESS_MODE_BACKGROUND_BEGIN);
+    load_config();
+    if (g_fixed || !arg_account(cmd, "--collect")) return 1;
+    collect_roots();
+    load_state();
+    load_team_srv();
+    choose_team(now_ms());
+    full_walk();
+    return !write_payload(now_ms());
+}
+
+static int run_other(const wchar_t *what, const wchar_t *hash)
+{
+    wchar_t args[64];
+    DWORD code = 1;
+    wsprintfW(args, L"%s %s", what, hash);
+    HANDLE p = spawn(args, IDLE_PRIORITY_CLASS | CREATE_NO_WINDOW);
+    if (!p) return 1;
+    if (WaitForSingleObject(p, 1800000) != WAIT_OBJECT_0) TerminateProcess(p, 1);
+    GetExitCodeProcess(p, &code);
+    CloseHandle(p);
+    return (int)code;
+}
+
+static int others_main(void)
+{
+    HANDLE mutex = CreateMutexW(NULL, TRUE, L"Local\\EbbmarkOthers");
+    if (!mutex || GetLastError() == ERROR_ALREADY_EXISTS) return 0;
+    load_config();
+    if (!solo() || g_fixed || !google_load()) return 0;
+    list_logins();
+    for (int i = 0; i < g_nlogins; i++)
+    {
+        wchar_t hash[32], store[PATH_CAP], room[PATH_CAP];
+        if (strcmp(g_logins[i].id, g_account) == 0) continue;
+        hash_name(g_logins[i].id, hash);
+        account_store(g_logins[i].id, store);
+        wpath(room, store, ROOM_FILE);
+        if (GetFileAttributesW(room) == INVALID_FILE_ATTRIBUTES) continue;
+        for (int t = 0, missing = 1; t < 2 && missing; t++)
+        {
+            missing = run_other(L"--collect", hash);
+            run_other(L"--push", hash);
+        }
+    }
+    return 0;
+}
+
+static int push_main(const char *cmd)
+{
+    int other = strstr(cmd, "--push ") != NULL;
+    HANDLE mutex = CreateMutexW(NULL, TRUE, other ? L"Local\\EbbmarkPushOther" : L"Local\\EbbmarkPush");
     if (!mutex || GetLastError() == ERROR_ALREADY_EXISTS) return 0;
     SetPriorityClass(GetCurrentProcess(), PROCESS_MODE_BACKGROUND_BEGIN);
     load_config();
+    if (other && (g_fixed || !arg_account(cmd, "--push"))) return 1;
     collect_roots();
     if (!g_account[0]) return 0;
     wchar_t path[PATH_CAP];
@@ -2593,6 +2677,13 @@ static int push_main(void)
     double pct, est;
     load_state();
     const char *serr = server_sync(cs, window, now);
+    if (solo() && (i64)g_srv_team * 1000 > now && !same_reset((unsigned)(end / 1000), g_srv_team))
+    {
+        g_fetched = 0;
+        save_server(cs);
+        ask_refresh();
+        return 0;
+    }
     choose_team(now);
     my_usage(cs, now, &pct, &est, &asof);
     save_server(cs);
@@ -2614,6 +2705,7 @@ static int push_main(void)
 }
 
 #include "tray.h"
+#include "install.h"
 
 int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmd, int show)
 {
@@ -2630,12 +2722,19 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmd, int show)
     if (strstr(cmd, "--page ")) return page_main(cmd);
     if (strstr(cmd, "--apply ")) return apply_main(cmd);
     if (strstr(cmd, "--watch")) return watch_main(strstr(cmd, "--fast") != NULL);
-    if (strstr(cmd, "--push")) return push_main();
+    if (strstr(cmd, "--push")) return push_main(cmd);
+    if (strstr(cmd, "--collect")) return collect_main(cmd);
+    if (strstr(cmd, "--others")) return others_main();
+    if (strstr(cmd, "--share ")) return share_main(cmd);
     if (strstr(cmd, "--pull")) return pull_main();
     if (strstr(cmd, "--update")) return update_main();
-    if (strstr(cmd, "--login")) return login_main();
+    if (strstr(cmd, "--codex-login")) return codex_login_main();
+    if (strstr(cmd, "--uninstall")) return uninstall_main();
+    if (strstr(cmd, "--remove")) return remove_main();
+    if (strstr(cmd, "--login") || strstr(cmd, "--join ")) return login_main(cmd);
     if (strstr(cmd, "--logout")) return logout_main();
     if (strstr(cmd, "--tray")) return tray_main(inst);
+    if (!installed()) return install_main();
     HANDLE m = OpenMutexW(SYNCHRONIZE, FALSE, L"Local\\EbbmarkWatch");
     if (m) { CloseHandle(m); return 0; }
     HANDLE p = spawn(L"--watch", IDLE_PRIORITY_CLASS | DETACHED_PROCESS | CREATE_BREAKAWAY_FROM_JOB);

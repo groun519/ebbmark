@@ -15,14 +15,14 @@
 # [name] The name shown in the window. Defaults to the computer name.
 #   PCs with the same name share one bar.
 #   PCs with different names are shown separately.
-name=__NAME__
+name=@
 
 
 # [device] 이 PC의 이름표입니다. 예: 집, 노트북
 #   이름이 같은 여러 PC를 구분하는 용도이며, 기본값은 컴퓨터 이름입니다.
 # [device] A label for this PC, e.g. home, laptop.
 #   Tells PCs with the same name apart. Defaults to the computer name.
-device=__DEVICE__
+device=@
 
 
 # [allocation] 주간 한도에서 이 이름이 쓸 몫입니다. 몇 %인지 숫자만 적습니다.
@@ -34,4 +34,4 @@ device=__DEVICE__
 #   Example: allocation=25  (25% of the weekly limit)
 #   A marker is drawn on your bar with "remaining" or, in red, "over" below it.
 #   Leave empty for no allocation.
-allocation=__ALLOC__
+allocation=

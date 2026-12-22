@@ -5,10 +5,8 @@
 #define Y_SHAPE (Y_WHO + 4 + 26 * who_rows())
 #define Y_FREE (Y_SHAPE + 30)
 #define Y_LANG (Y_SHAPE + 68)
-#define ACCOUNT_H (g_fixed ? 0 : 34)
-#define Y_ACCOUNT (Y_SHAPE + 100)
-#define Y_SAVE (Y_SHAPE + 104 + ACCOUNT_H)
-#define SET_H (Y_SHAPE + 152 + ACCOUNT_H)
+#define Y_SAVE (Y_SHAPE + 104)
+#define SET_H (Y_SHAPE + 152)
 #define SEG_W 74
 #define WHO_W 52
 #define Y_NAME 66
@@ -16,18 +14,18 @@
 #define Y_ALLOC 220
 #define FIELD_H 32
 
-enum { ID_NAME = 100, ID_DEVICE, ID_ALLOC };
+enum { ID_NAME = 100, ID_DEVICE, ID_ALLOC, ID_ASK };
 
-static int g_set_h;
+static int g_set_h, g_set_tab;
 static HWND g_set, g_edit_name, g_edit_device, g_edit_alloc;
 static HFONT g_edit_font;
-static HBRUSH g_edit_brush;
+static HBRUSH g_edit_brush, g_ask_brush;
 static const char *g_set_error;
 static void *f_check;
 
 static int who_rows(void)
 {
-    int fit = (int)((g_room - 506 - ACCOUNT_H) / 26);
+    int fit = (int)((g_room - 506) / 26);
     if (fit > 6) fit = 6;
     if (fit < 1) fit = 1;
     return g_view.np < fit ? g_view.np : fit;
@@ -105,17 +103,19 @@ static int settings_dirty(void)
     return strcmp(name, g_name) != 0 || strcmp(device, g_device) != 0 || strcmp(alloc, saved) != 0;
 }
 
-static void paint_link(float y, const char *label, const char *value, int act)
+static void settings_repaint(void)
 {
-    draw_text(label, f_text, C_TEXT2, 14, y + 1, 100, 18, 0);
-    fill_round(118, y, FULL_W - 134, 21, 5, C_TRACK);
-    draw_text(value, f_small, C_TEXT1, 124, y + 3, FULL_W - 146, 16, 1);
-    add_hit(118, y - 2, FULL_W - 134, 25, act, 0);
+    if (!g_set) return;
+    InvalidateRect(g_set, NULL, FALSE);
+    UpdateWindow(g_set);
 }
+
+#include "room.h"
 
 static void paint_settings(void)
 {
     const float L = 16, W = FULL_W - 32;
+    const char *tabs[] = {TR("일반", "General"), TR("계정", "Accounts")};
     const char *shapes[] = {TR("가로", "Horizontal"), TR("세로", "Vertical"), TR("자동", "Auto")}, *langs[] = {"한국어", "English"};
     g_nhits = 0;
     fill_rect(0, 0, FULL_W, SET_H, C_LINE);
@@ -123,7 +123,8 @@ static void paint_settings(void)
     draw_text(ICON_BACK, f_icon, C_TEXT2, 10, 14, 24, 20, 1);
     add_hit(8, 9, 28, 26, ACT_BACK, 0);
     draw_text(TR("설정", "Settings"), f_name, C_TEXT1, 36, 11, 100, 22, 0);
-    google_button(FULL_W - 36, 12);
+    if (!g_fixed) paint_segments(12, tabs, 2, 66, g_set_tab, ACT_TAB, 0);
+    if (g_set_tab) { paint_accounts(); return; }
     float y = paint_field(Y_NAME, W, TR("별명", "Nickname"), TR("별명이 같은 PC는 합쳐져요", "Same nickname merges PCs")) + 6, x = L;
     for (int i = 0; i < g_view.np; i++)
     {
@@ -153,7 +154,6 @@ static void paint_settings(void)
     paint_choice(Y_LANG, TR("언어", "Language"), langs, 2, g_lang, ACT_LANG);
     paint_check(L, Y_FREE, TR("자유롭게 놓기", "Place freely"), g_free, ACT_FREE, 0);
     draw_text(g_free ? TR("놓은 자리에 그대로 있어요", "Stays where you drop it") : TR("가까운 가장자리로 붙어요", "Snaps to the nearest edge"), f_small, C_TEXT3, FULL_W - 216, Y_FREE + 1, 202, 16, 2);
-    if (!g_fixed) paint_link(Y_ACCOUNT, TR("Codex 계정", "Codex account"), g_account[0] ? g_mine.email : TR("등록하기", "Add"), ACT_ACCOUNTS);
     int dirty = settings_dirty();
     fill_round(L, Y_SAVE, W, FIELD_H, 6, dirty ? C_GREEN : C_FIELD);
     draw_text(TR("저장", "Save"), f_name, dirty ? C_TEXT1 : C_MUTED, L, Y_SAVE + 5, W, 22, 1);
@@ -192,6 +192,7 @@ static void settings_paint(HWND w)
     if (dib) DeleteObject(dib);
     DeleteDC(mem);
     EndPaint(w, &ps);
+    ask_place();
 }
 
 static HWND make_edit(int id, float y, float w, int limit)
@@ -214,7 +215,8 @@ static void settings_close(void)
 {
     if (!g_set) return;
     HWND w = g_set;
-    g_set = NULL;
+    room_reset();
+    g_set = g_edit_ask = NULL;
     DestroyWindow(w);
 }
 
@@ -231,19 +233,38 @@ static void settings_fit(void)
     SetWindowRgn(g_set, CreateRoundRectRgn(0, 0, w + 1, h + 1, round, round), TRUE);
 }
 
-static void settings_open(HINSTANCE inst)
+static void settings_tab(int tab)
+{
+    HWND edits[] = {g_edit_name, g_edit_device, g_edit_alloc};
+    g_set_tab = tab;
+    room_reset();
+    g_room_scroll = 0;
+    for (int i = 0; i < 3; i++) ShowWindow(edits[i], tab ? SW_HIDE : SW_SHOWNA);
+    if (tab)
+    {
+        wchar_t exe[PATH_CAP];
+        g_have_codex = codex_exe(exe);
+        list_logins();
+        google_load();
+        room_load();
+    }
+    settings_repaint();
+    SetFocus(tab ? g_set : g_edit_name);
+}
+
+static void settings_open(HINSTANCE inst, int tab)
 {
     char t[32] = "";
     POINT at;
-    if (g_set) { SetForegroundWindow(g_set); return; }
+    if (g_set) { settings_tab(tab); SetForegroundWindow(g_set); return; }
     load_config();
-    if (!g_fixed) google_load();
     find_room();
     int w = (int)(FULL_W * g_scale + 0.5f), h = (int)(SET_H * g_scale + 0.5f);
-    g_set_error = NULL;
+    g_set_error = g_add_error = NULL;
     g_who_first = 0;
     if (!g_edit_font) g_edit_font = CreateFontW(-(int)(14 * g_scale), 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, L"Malgun Gothic");
     if (!g_edit_brush) g_edit_brush = CreateSolidBrush(RGB(0x2B, 0x2D, 0x31));
+    if (!g_ask_brush) g_ask_brush = CreateSolidBrush(RGB(0x17, 0x18, 0x1A));
     place(w, h, 0, &at);
     g_set = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_CONTROLPARENT, L"EbbmarkTray", L"Ebbmark settings", WS_POPUP | WS_CLIPCHILDREN,
                             at.x, at.y, w, h, NULL, NULL, inst, NULL);
@@ -253,13 +274,15 @@ static void settings_open(HINSTANCE inst)
     g_edit_name = make_edit(ID_NAME, Y_NAME, FULL_W - 32, 40);
     g_edit_device = make_edit(ID_DEVICE, Y_DEVICE, FULL_W - 32, 20);
     g_edit_alloc = make_edit(ID_ALLOC, Y_ALLOC, 90, 5);
+    g_edit_ask = make_edit(ID_ASK, -100, 200, 120);
+    ShowWindow(g_edit_ask, SW_HIDE);
     alloc_text(t);
     set_edit(g_edit_name, g_name);
     set_edit(g_edit_device, g_device);
     set_edit(g_edit_alloc, t);
     ShowWindow(g_set, SW_SHOW);
     SetForegroundWindow(g_set);
-    SetFocus(g_edit_name);
+    settings_tab(g_fixed ? 0 : tab);
 }
 
 static int settings_write(const char *name, const char *device, const char *alloc)

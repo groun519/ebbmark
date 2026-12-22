@@ -83,10 +83,9 @@ static const char *solo_view(const char *payload, i64 cycle_end, i64 window, i64
     if (google_load())
     {
         peers_load();
-        err = drive_sync(payload, now);
-        peers_save();
-        for (int i = 0; i < g_npeers; i++)
-            if (g_peers[i].text.n) add_member(&pp, &np, g_peers[i].text.p, cycle_end, &acc);
+        err = share_sync(payload, now);
+        for (int i = 0; i < g_nreports; i++)
+            if (g_reports[i].text.n && strcmp(g_reports[i].mid, g_mid) != 0 && now - g_reports[i].at < REPORT_KEEP_MS) add_member(&pp, &np, g_reports[i].text.p, cycle_end, &acc);
     }
     rank_people(pp, np, "{}");
     Update u;
