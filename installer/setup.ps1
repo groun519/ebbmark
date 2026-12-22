@@ -57,19 +57,19 @@ $s.TargetPath = $exe
 $s.WorkingDirectory = $app
 $s.Save()
 foreach ($dir in [Environment]::GetFolderPath('Programs'), [Environment]::GetFolderPath('Desktop')) {
-    Remove-Item -Force -ErrorAction SilentlyContinue (Join-Path $dir 'CodexUsage Settings.lnk')
-    $s = $shell.CreateShortcut((Join-Path $dir 'Ebbmark Settings.lnk'))
-    $s.TargetPath = Join-Path $env:WINDIR 'notepad.exe'
-    $s.Arguments = '"' + $settings + '"'
-    $s.IconLocation = $exe
-    $s.WorkingDirectory = $app
-    $s.Save()
+    foreach ($n in 'CodexUsage Settings.lnk', 'Ebbmark Settings.lnk') { Remove-Item -Force -ErrorAction SilentlyContinue (Join-Path $dir $n) }
 }
 $s = $shell.CreateShortcut((Join-Path ([Environment]::GetFolderPath('Programs')) 'Ebbmark.lnk'))
 $s.TargetPath = $exe
 $s.Arguments = '--tray'
 $s.WorkingDirectory = $app
 $s.Save()
+$key = 'HKCU:/Software/Microsoft/Windows/CurrentVersion/Uninstall/Ebbmark'
+New-Item -Path $key -Force | Out-Null
+$values = @{ DisplayName = 'Ebbmark'; Publisher = 'groun519'; DisplayIcon = $exe; InstallLocation = $app; URLInfoAbout = 'https://github.com/groun519/ebbmark' }
+$values.UninstallString = '"' + (Join-Path $app 'Uninstall.bat') + '"'
+foreach ($n in $values.Keys) { Set-ItemProperty -Path $key -Name $n -Value $values[$n] }
+foreach ($n in 'NoModify', 'NoRepair') { Set-ItemProperty -Path $key -Name $n -Value 1 -Type DWord }
 try {
     $act = New-ScheduledTaskAction -Execute $exe
     $trg = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(10) -RepetitionInterval (New-TimeSpan -Hours 1)
@@ -81,4 +81,4 @@ Start-Process -FilePath $exe -WorkingDirectory $app
 Write-Host ''
 Write-Host 'Done. Choose your Codex account in the window at the bottom right.'
 Write-Host 'You can open it again from the icon next to the clock (press ^ if it is hidden).'
-Write-Host "To uninstall: $app\Uninstall.bat"
+Write-Host 'To uninstall: Windows Settings > Apps > Ebbmark'

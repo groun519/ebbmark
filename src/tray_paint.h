@@ -212,6 +212,36 @@ static void sub_row(float y, const char *label, double v)
     draw_text(t, f_text, C_TEXT2, FULL_W - 86, y, 72, 18, 2);
 }
 
+static int google_on(void) { return g_google.refresh[0] && !g_google.dead; }
+
+static void ring_part(float x, float y, float d, float from, float sweep, DWORD c)
+{
+    float in = d * 0.2f;
+    p_GdipResetPath(g_path);
+    p_GdipAddPathArc(g_path, x, y, d, d, from, sweep);
+    p_GdipAddPathArc(g_path, x + in, y + in, d - in * 2, d - in * 2, from + sweep, -sweep);
+    p_GdipSetSolidFillColor(g_brush, c);
+    p_GdipFillPath(g_gfx, g_brush, g_path);
+}
+
+static void paint_google(float x, float y, float d)
+{
+    int on = google_on();
+    ring_part(x, y, d, 205, 112, on ? 0xFFEA4335 : C_TEXT3);
+    ring_part(x, y, d, 151, 56, on ? 0xFFFBBC05 : C_TEXT3);
+    ring_part(x, y, d, 48, 105, on ? 0xFF34A853 : C_TEXT3);
+    ring_part(x, y, d, 0, 50, on ? 0xFF4285F4 : C_TEXT3);
+    fill_rect(x + d * 0.5f, y + d * 0.4f, d * 0.49f, d * 0.2f, on ? 0xFF4285F4 : C_TEXT3);
+}
+
+static int google_button(float x, float y)
+{
+    if (g_fixed || !g_account[0] || !google_ready()) return 0;
+    paint_google(x + 5, y + 2, 14);
+    add_hit(x, y - 3, 24, 25, ACT_GOOGLE, 0);
+    return 1;
+}
+
 static void paint_update(float y)
 {
     char t[64];
@@ -236,6 +266,7 @@ static float paint_header(float y)
     x -= 24;
     draw_text(ICON_GEAR, f_icon, C_TEXT2, x, y + 2, 24, 20, 1);
     add_hit(x, y - 3, 24, 25, ACT_SETTINGS, 0);
+    if (google_button(x - 26, y)) x -= 26;
     x -= 26;
     draw_text(g_pinned ? ICON_UNPIN : ICON_PIN, f_icon, g_pinned ? C_TEXT1 : C_TEXT2, x, y + 2, 24, 20, 1);
     add_hit(x, y - 3, 24, 25, ACT_PIN, 0);

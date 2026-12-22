@@ -24,13 +24,12 @@ A tiny Windows app that keeps your remaining weekly Codex usage in the corner of
 
 1. Download `Ebbmark-v….zip` from the [latest release](https://github.com/groun519/ebbmark/releases/latest) and extract it.
 2. Double-click `Install.bat`.
-3. Choose your Codex account in the window that opens.
+3. Choose your Codex account in the window that opens. **With a single PC, you are done.**
+4. With several PCs, install it on each one, then press the **Google button** at the top right of the full window and use the same Google account as Codex to combine their usage.
 
 You need to be signed in to Codex on that PC. The app is not code-signed, so Windows may show "Windows protected your PC". Press **More info → Run anyway**.
 
-## Several PCs
-
-Install it on each PC, open the settings (gear) and sign in under **Google sync** with the same Google account. With a single PC you do not need Google.
+Ebbmark shows the weekly limit only. Plans that also have a separate 5-hour limit are not supported, and their numbers may be wrong.
 
 ## Where does my data go?
 
@@ -64,7 +63,7 @@ Check that you are signed in to Codex on that PC. If you set Codex to keep its l
 
 <details><summary>How do I uninstall it?</summary>
 
-Run `%LOCALAPPDATA%\Ebbmark\Uninstall.bat`. If you connected Google, this PC's usage saved in your Drive is deleted too.
+Find Ebbmark in Windows **Settings → Apps** and uninstall it. If you connected Google, this PC's usage saved in your Drive is deleted too.
 </details>
 
 ---

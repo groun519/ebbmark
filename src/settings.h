@@ -5,8 +5,7 @@
 #define Y_SHAPE (Y_WHO + 4 + 26 * who_rows())
 #define Y_FREE (Y_SHAPE + 30)
 #define Y_LANG (Y_SHAPE + 68)
-#define ACCOUNT_H (g_fixed ? 0 : google_ready() ? 68 : 34)
-#define Y_GOOGLE (Y_ACCOUNT + 34)
+#define ACCOUNT_H (g_fixed ? 0 : 34)
 #define Y_ACCOUNT (Y_SHAPE + 100)
 #define Y_SAVE (Y_SHAPE + 104 + ACCOUNT_H)
 #define SET_H (Y_SHAPE + 152 + ACCOUNT_H)
@@ -106,19 +105,12 @@ static int settings_dirty(void)
     return strcmp(name, g_name) != 0 || strcmp(device, g_device) != 0 || strcmp(alloc, saved) != 0;
 }
 
-static void paint_link(float y, const char *label, const char *value, int warn, int act)
+static void paint_link(float y, const char *label, const char *value, int act)
 {
     draw_text(label, f_text, C_TEXT2, 14, y + 1, 100, 18, 0);
     fill_round(118, y, FULL_W - 134, 21, 5, C_TRACK);
-    draw_text(value, f_small, warn ? C_WARN : C_TEXT1, 124, y + 3, FULL_W - 146, 16, 1);
+    draw_text(value, f_small, C_TEXT1, 124, y + 3, FULL_W - 146, 16, 1);
     add_hit(118, y - 2, FULL_W - 134, 25, act, 0);
-}
-
-static const char *google_text(void)
-{
-    if (!g_google.refresh[0]) return TR("구글로 로그인해서 연결", "Sign in with Google");
-    if (g_google.dead) return TR("만료됐어요. 눌러서 다시 로그인", "Expired. Click to sign in again");
-    return g_google.email[0] ? g_google.email : TR("연결됨", "Connected");
 }
 
 static void paint_settings(void)
@@ -131,6 +123,7 @@ static void paint_settings(void)
     draw_text(ICON_BACK, f_icon, C_TEXT2, 10, 14, 24, 20, 1);
     add_hit(8, 9, 28, 26, ACT_BACK, 0);
     draw_text(TR("설정", "Settings"), f_name, C_TEXT1, 36, 11, 100, 22, 0);
+    google_button(FULL_W - 36, 12);
     float y = paint_field(Y_NAME, W, TR("별명", "Nickname"), TR("별명이 같은 PC는 합쳐져요", "Same nickname merges PCs")) + 6, x = L;
     for (int i = 0; i < g_view.np; i++)
     {
@@ -160,11 +153,7 @@ static void paint_settings(void)
     paint_choice(Y_LANG, TR("언어", "Language"), langs, 2, g_lang, ACT_LANG);
     paint_check(L, Y_FREE, TR("자유롭게 놓기", "Place freely"), g_free, ACT_FREE, 0);
     draw_text(g_free ? TR("놓은 자리에 그대로 있어요", "Stays where you drop it") : TR("가까운 가장자리로 붙어요", "Snaps to the nearest edge"), f_small, C_TEXT3, FULL_W - 216, Y_FREE + 1, 202, 16, 2);
-    if (!g_fixed)
-    {
-        paint_link(Y_ACCOUNT, TR("Codex 계정", "Codex account"), g_account[0] ? g_mine.email : TR("등록하기", "Add"), 0, ACT_ACCOUNTS);
-        if (google_ready()) paint_link(Y_GOOGLE, TR("구글 연결", "Google sync"), google_text(), g_google.dead, ACT_GOOGLE);
-    }
+    if (!g_fixed) paint_link(Y_ACCOUNT, TR("Codex 계정", "Codex account"), g_account[0] ? g_mine.email : TR("등록하기", "Add"), ACT_ACCOUNTS);
     int dirty = settings_dirty();
     fill_round(L, Y_SAVE, W, FIELD_H, 6, dirty ? C_GREEN : C_FIELD);
     draw_text(TR("저장", "Save"), f_name, dirty ? C_TEXT1 : C_MUTED, L, Y_SAVE + 5, W, 22, 1);
@@ -248,7 +237,7 @@ static void settings_open(HINSTANCE inst)
     POINT at;
     if (g_set) { SetForegroundWindow(g_set); return; }
     load_config();
-    google_load();
+    if (!g_fixed) google_load();
     find_room();
     int w = (int)(FULL_W * g_scale + 0.5f), h = (int)(SET_H * g_scale + 0.5f);
     g_set_error = NULL;

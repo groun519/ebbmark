@@ -267,6 +267,7 @@ static void set_open(int open)
     if (open)
     {
         g_first = 0;
+        if (!g_fixed) google_load();
         find_room();
         if (g_fold_big) g_folded = 0;
         end_fold(0);
@@ -409,6 +410,7 @@ static void refresh(void)
 {
     if (g_wait_view) return;
     g_wait_view = GetTickCount() | 1;
+    update_recheck();
     if (!ask_refresh()) start_pull();
 }
 
@@ -483,21 +485,28 @@ static void start_google(const wchar_t *args)
     if (p) CloseHandle(p);
 }
 
+static void google_menu(void)
+{
+    char was[sizeof g_account];
+    wchar_t email[96];
+    HMENU m = CreatePopupMenu();
+    lstrcpyA(was, g_account);
+    g_brief = 0;
+    if (to_wide(g_google.email, email, 96) && email[0]) AppendMenuW(m, MF_STRING | MF_GRAYED, 0, email);
+    AppendMenuW(m, MF_SEPARATOR, 0, NULL);
+    account_menu(m);
+    AppendMenuW(m, MF_STRING, MENU_UNLINK, TR(L"이 PC의 구글 연결 끊기", L"Disconnect this PC from Google"));
+    if (pop_menu(m, g_set ? g_set : g_full) == MENU_UNLINK) start_google(L"--logout");
+    else if (strcmp(was, g_account) != 0) start_google(L"--login");
+}
+
 static void do_action(int act, int arg)
 {
     switch (act)
     {
     case ACT_REFRESH: refresh(); break;
     case ACT_ACCOUNTS: { HMENU m = CreatePopupMenu(); account_menu(m); pop_menu(m, g_set); return; }
-    case ACT_GOOGLE:
-        if (g_google.refresh[0] && !g_google.dead)
-        {
-            HMENU m = CreatePopupMenu();
-            AppendMenuW(m, MF_STRING, MENU_UNLINK, TR(L"이 PC의 구글 연결 끊기", L"Disconnect this PC from Google"));
-            if (pop_menu(m, g_set) == MENU_UNLINK) start_google(L"--logout");
-        }
-        else start_google(L"--login");
-        return;
+    case ACT_GOOGLE: if (google_on()) google_menu(); else start_google(L"--login"); return;
     case ACT_ADD_ACCOUNT: if (arg < g_nlogins) { account_set(&g_logins[arg]); account_shown(); } return;
     case ACT_SETTINGS: set_open(0); settings_open(g_inst_handle); show_windows(); return;
     case ACT_CHIP: if (arg < g_view.np) { set_edit(g_edit_name, g_view.pp[arg].name); SetFocus(g_edit_name); } return;
@@ -855,11 +864,15 @@ static void tick(void)
         return;
     }
     if (g_wait_view && now - g_wait_view > 45000) g_wait_view = 0;
-    if (g_set && !g_fixed)
+    if ((g_set || g_open) && !g_fixed)
     {
         Google was = g_google;
         google_load();
-        if (strcmp(was.refresh, g_google.refresh) != 0 || strcmp(was.email, g_google.email) != 0 || was.dead != g_google.dead) InvalidateRect(g_set, NULL, FALSE);
+        if (strcmp(was.refresh, g_google.refresh) != 0 || strcmp(was.email, g_google.email) != 0 || was.dead != g_google.dead)
+        {
+            if (g_set) InvalidateRect(g_set, NULL, FALSE);
+            else redraw();
+        }
     }
     if (view_load()) { update_icon(NIM_MODIFY); settings_fit(); }
     i64 age = now_ms() - g_view.at;

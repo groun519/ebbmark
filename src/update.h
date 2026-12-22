@@ -110,6 +110,17 @@ static int update_fetch(Update *u)
     return ok;
 }
 
+static void update_recheck(void)
+{
+    wchar_t path[PATH_CAP];
+    FILETIME old = {0, 0x01000000};
+    wpath(path, g_data, L"update.json");
+    HANDLE f = CreateFileW(path, FILE_WRITE_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING, 0, NULL);
+    if (f == INVALID_HANDLE_VALUE) return;
+    SetFileTime(f, NULL, NULL, &old);
+    CloseHandle(f);
+}
+
 static int update_known(Update *u)
 {
     wchar_t path[PATH_CAP];
@@ -199,7 +210,7 @@ static const char *update_stage(const Update *u)
     s_cat(&msg, u->notes.p);
     s_cat(&msg, "\n");
     s_add(&msg, exe.p, exe.n);
-    if (!signature_ok(&msg, u->sig.p)) return TR("서명이 맞지 않아서 설치하지 않았어요. 배포한 사람에게 알려주세요.", "Not installed: the signature does not match. Tell the person who shared it.");
+    if (!signature_ok(&msg, u->sig.p)) return TR("서명이 맞지 않아서 설치하지 않았어요. GitHub에 알려주세요.", "Not installed: the signature does not match. Please report it on GitHub.");
     if (!write_atomic(L"update.exe", exe.p, exe.n)) return TR("업데이트 파일을 저장하지 못했어요.", "Could not save the update.");
     return NULL;
 }

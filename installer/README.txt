@@ -7,8 +7,10 @@ Install
      Only that account is counted.
 
 Several PCs
-  Install it on each PC, then open the settings (gear) and sign in under
-  "Google sync" with the same Google account.
+  Install it on each PC, then press the Google button at the top right
+  of the full window and use the same Google account as Codex.
+  The button turns colored once connected; press it again to switch
+  accounts or disconnect.
   PCs with the same name share one bar; different names are shown apart.
   With a single PC you do not need Google.
 
@@ -46,7 +48,7 @@ Update
   Nothing is downloaded or installed unless you press it.
 
 Uninstall
-  %LOCALAPPDATA%\Ebbmark\Uninstall.bat
+  Find Ebbmark in Windows Settings > Apps and uninstall it.
 
 Notes
   - If you set Codex to keep its login in Windows Credential Manager instead of

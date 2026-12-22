@@ -2,6 +2,7 @@ $app = Join-Path $env:LOCALAPPDATA 'Ebbmark'
 $data = Join-Path $app 'data'
 
 foreach ($t in 'Ebbmark', 'CodexUsage', 'CodexUsageReport') { Unregister-ScheduledTask -TaskName $t -Confirm:$false -ErrorAction SilentlyContinue }
+Remove-Item -Path 'HKCU:/Software/Microsoft/Windows/CurrentVersion/Uninstall/Ebbmark' -Recurse -Force -ErrorAction SilentlyContinue
 $exe = Join-Path $app 'Ebbmark.exe'
 if (Test-Path (Join-Path $data 'google.bin')) {
     $p = Start-Process $exe -ArgumentList '--logout' -PassThru

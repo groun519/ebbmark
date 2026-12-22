@@ -34,7 +34,7 @@ static int seal(const char *name, const char *data, size_t n, Str *out)
 
 static int google_ready(void) { return GOOGLE_ID[0] != 0; }
 
-static int google_load(void)
+static int google_read(void)
 {
     wchar_t path[PATH_CAP];
     Str raw = {0}, s = {0};
@@ -51,6 +51,17 @@ static int google_load(void)
     }
     s_free(&raw);
     s_free(&s);
+    return g_google.refresh[0] != 0;
+}
+
+static int other_account(void)
+{
+    return strchr(g_mine.email, '@') && g_google.email[0] && _stricmp(g_mine.email, g_google.email) != 0;
+}
+
+static int google_load(void)
+{
+    if (google_read() && other_account()) memset(&g_google, 0, sizeof g_google);
     return g_google.refresh[0] != 0;
 }
 
@@ -432,6 +443,7 @@ static const char *login_finish(const char *code, const char *verifier, const ch
         const char *user = st == 200 ? j_get_raw(out.p, "user", &e) : NULL;
         if (user && j_get_str(user, "emailAddress", &v)) lstrcpynA(g_google.email, v.p, sizeof g_google.email);
         if (st == 403) err = TR("드라이브 권한이 없어요. 로그인할 때 권한을 허용해 주세요.", "Drive access is missing. Please allow it when signing in.");
+        else if (other_account()) err = TR("Codex 계정과 다른 구글 계정이에요. Codex와 같은 계정으로 로그인해 주세요.", "This is not the account you use for Codex. Please sign in with the same account.");
         else if (!google_save()) err = TR("로그인 정보를 저장하지 못했어요.", "Could not save the sign-in.");
         if (st != 200)
         {
@@ -499,7 +511,7 @@ static int logout_main(void)
     Str out = {0}, id = {0}, name = {0};
     const char *e, *fe;
     load_config();
-    if (!google_load()) return 0;
+    if (!google_read()) return 0;
     if (!google_access() && drive("GET", "/drive/v3/files?spaces=appDataFolder&pageSize=1000&fields=files(id,name)", NULL, NULL, 0, &out) == 200)
     {
         const char *it = j_get_raw(out.p, "files", &fe);
