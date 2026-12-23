@@ -11,9 +11,14 @@
 
 static int ver_num(const char *v)
 {
-    int major = atoi(v);
-    const char *dot = strchr(v, '.');
-    return major * 1000 + (dot ? atoi(dot + 1) : 0);
+    int n = 0;
+    for (int i = 0; i < 3; i++)
+    {
+        n = n * 1000 + atoi(v);
+        v += strcspn(v, ".");
+        if (*v) v++;
+    }
+    return n;
 }
 
 static int ver_ok(const char *v)

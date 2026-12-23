@@ -515,7 +515,7 @@ static const char *share_join(const char *id)
     if (st == 403 || st == 404) err = TR("코드가 닫혔거나 파일을 고르지 않았어요.\n나온 파일을 골라 주세요. 그래도 안 되면 새 코드를 받아 주세요.", "The code has closed, or no file was picked.\nPick the file shown. If it still fails, ask for a new code.");
     else if (st != 200) err = TR("구글에 연결하지 못했어요. 다시 시도해 주세요.", "Could not reach Google. Please try again.");
     else if (at < 0) err = TR("이 코드의 Codex 계정이 이 PC에 없어요.\nEbbmark에서 그 계정을 먼저 추가한 다음 코드를 다시 넣어 주세요.", "The Codex account for this code is not on this PC.\nAdd that account in Ebbmark first, then enter the code again.");
-    else if (room_other(g_logins[at].id, id)) err = TR("이 Codex 계정은 이미 다른 사람과 같이 보고 있어요.\n계정 탭에서 나가거나 멤버를 내보낸 다음 다시 넣어 주세요.", "This Codex account is already shared with other people.\nLeave or remove the members in the Accounts tab, then try again.");
+    else if (room_other(g_logins[at].id, id)) err = TR("이 Codex 계정은 이미 다른 사람과 같이 보고 있어요.\nEbbmark 설정의 구글 로고를 눌러, 나가거나 멤버를 내보낸 다음 다시 넣어 주세요.", "This Codex account is already shared with other people.\nIn Ebbmark settings, click the Google logo, leave or remove the members, then try again.");
     else if (account_set(&g_logins[at]), strcmp(g_account, g_logins[at].id) != 0) err = TR("저장하지 못했어요.", "Could not save.");
     else if (!sh.mine && !write_in(g_store, JOINED_FILE, id, strlen(id))) err = TR("저장하지 못했어요.", "Could not save.");
     else if (reports_read(id)) room_save(&sh);

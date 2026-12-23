@@ -112,10 +112,18 @@ static void settings_repaint(void)
 
 #include "room.h"
 
+static void paint_tabs(float x, float y)
+{
+    fill_round(g_set_tab ? x : x + 26, y - 3, 24, 25, 5, C_TRACK);
+    paint_google(x + 5, y + 2, 14);
+    draw_text(ICON_GEAR, f_icon, g_set_tab ? C_TEXT2 : C_TEXT1, x + 26, y + 2, 24, 20, 1);
+    add_hit(x, y - 3, 24, 25, ACT_TAB, 1);
+    add_hit(x + 26, y - 3, 24, 25, ACT_TAB, 0);
+}
+
 static void paint_settings(void)
 {
     const float L = 16, W = FULL_W - 32;
-    const char *tabs[] = {TR("일반", "General"), TR("계정", "Accounts")};
     const char *shapes[] = {TR("가로", "Horizontal"), TR("세로", "Vertical"), TR("자동", "Auto")}, *langs[] = {"한국어", "English"};
     g_nhits = 0;
     fill_rect(0, 0, FULL_W, SET_H, C_LINE);
@@ -123,7 +131,7 @@ static void paint_settings(void)
     draw_text(ICON_BACK, f_icon, C_TEXT2, 10, 14, 24, 20, 1);
     add_hit(8, 9, 28, 26, ACT_BACK, 0);
     draw_text(TR("설정", "Settings"), f_name, C_TEXT1, 36, 11, 100, 22, 0);
-    if (!g_fixed) paint_segments(12, tabs, 2, 66, g_set_tab, ACT_TAB, 0);
+    if (!g_fixed) paint_tabs(FULL_W - 62, 12);
     if (g_set_tab) { paint_accounts(); return; }
     float y = paint_field(Y_NAME, W, TR("별명", "Nickname"), TR("별명이 같은 PC는 합쳐져요", "Same nickname merges PCs")) + 6, x = L;
     for (int i = 0; i < g_view.np; i++)
