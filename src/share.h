@@ -280,6 +280,15 @@ static void room_line(Str *s, const char *email, const char *perm)
     s_cat(s, "\t");
     if (best && j_get_str(best->text.p, "name", &name)) view_text(s, name.p);
     s_cat(s, "\n");
+    for (int i = 0; i < g_nreports; i++)
+    {
+        if (!g_reports[i].text.n || _stricmp(g_reports[i].email, email) != 0 || !j_get_str(g_reports[i].text.p, "device", &name)) continue;
+        s_cat(s, "D\t");
+        view_text(s, name.p);
+        s_cat(s, "\t");
+        if (j_get_str(g_reports[i].text.p, "name", &name)) view_text(s, name.p);
+        s_cat(s, "\n");
+    }
     s_free(&name);
 }
 
@@ -464,18 +473,50 @@ static int share_main(const char *cmd)
     return res;
 }
 
+static int join_account(const char *file)
+{
+    wchar_t name[32];
+    char hash[64];
+    size_t n = strlen(SHARE_NAME);
+    if (strncmp(file, SHARE_NAME, n) != 0) return -1;
+    find_logins();
+    for (int i = 0; i < g_nlogins; i++)
+    {
+        hash_name(g_logins[i].id, name);
+        if (to_utf8(name, hash, sizeof hash) && strcmp(file + n, hash) == 0) return i;
+    }
+    return -1;
+}
+
+static int room_other(const char *account, const char *id)
+{
+    wchar_t dir[PATH_CAP], path[PATH_CAP];
+    Str s = {0};
+    int people = 0, same = 0;
+    size_t n = strlen(id);
+    account_store(account, dir);
+    wpath(path, dir, ROOM_FILE);
+    if (read_file(path, &s) && s.n)
+    {
+        same = strncmp(s.p, "F\t", 2) == 0 && strncmp(s.p + 2, id, n) == 0 && s.p[2 + n] == '\t';
+        for (const char *p = s.p; p; p = strchr(p, '\n'), p = p ? p + 1 : NULL) people += strncmp(p, "M\t", 2) == 0;
+    }
+    s_free(&s);
+    return !same && people > 1;
+}
+
 static const char *share_join(const char *id)
 {
-    char want[64];
     Str name = {0};
     Share sh;
     memset(&sh, 0, sizeof sh);
-    share_name(want);
     const char *err = NULL;
-    int st = share_get(id, &sh, &name);
+    int st = share_get(id, &sh, &name), at = st == 200 ? join_account(name.p) : -1;
     if (st == 403 || st == 404) err = TR("코드가 닫혔거나 파일을 고르지 않았어요.\n나온 파일을 골라 주세요. 그래도 안 되면 새 코드를 받아 주세요.", "The code has closed, or no file was picked.\nPick the file shown. If it still fails, ask for a new code.");
     else if (st != 200) err = TR("구글에 연결하지 못했어요. 다시 시도해 주세요.", "Could not reach Google. Please try again.");
-    else if (strcmp(name.p, want) != 0) err = TR("다른 AI 계정의 초대 코드예요.\nEbbmark에서 그 AI 계정을 펼친 다음 코드를 넣어 주세요.", "This code is for a different AI account.\nOpen that account in Ebbmark first, then enter the code.");
+    else if (at < 0) err = TR("이 코드의 Codex 계정이 이 PC에 없어요.\nEbbmark에서 그 계정을 먼저 추가한 다음 코드를 다시 넣어 주세요.", "The Codex account for this code is not on this PC.\nAdd that account in Ebbmark first, then enter the code again.");
+    else if (room_other(g_logins[at].id, id)) err = TR("이 Codex 계정은 이미 다른 사람과 같이 보고 있어요.\n계정 탭에서 나가거나 멤버를 내보낸 다음 다시 넣어 주세요.", "This Codex account is already shared with other people.\nLeave or remove the members in the Accounts tab, then try again.");
+    else if (account_set(&g_logins[at]), strcmp(g_account, g_logins[at].id) != 0) err = TR("저장하지 못했어요.", "Could not save.");
     else if (!sh.mine && !write_in(g_store, JOINED_FILE, id, strlen(id))) err = TR("저장하지 못했어요.", "Could not save.");
     else if (reports_read(id)) room_save(&sh);
     s_free(&name);

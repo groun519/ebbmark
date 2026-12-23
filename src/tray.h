@@ -557,7 +557,6 @@ static void do_action(int act, int arg)
     case ACT_DROP: if (arg < g_nlogins) drop_account(arg); return;
     case ACT_CODE_SHOW:
     case ACT_CODE_COPY:
-    case ACT_JOIN:
     case ACT_ASK_GO:
     case ACT_KICK:
     case ACT_LEAVE: room_action(act, arg); return;
@@ -1031,7 +1030,7 @@ static LRESULT CALLBACK tray_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
             const Hit *h = hit_at((short)LOWORD(lp), (short)HIWORD(lp));
             if (!h || h->act == ACT_NONE) return 0;
             int act = h->act, arg = h->arg;
-            if (act != ACT_LOGIN) pick_open(0);
+            if (act != ACT_LOGIN && act != ACT_ASK_GO) pick_open(0);
             do_action(act, arg);
             return 0;
         }

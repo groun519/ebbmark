@@ -315,7 +315,6 @@ static int login_main(const char *cmd)
     ResetEvent(stop);
     load_config();
     google_load();
-    if (arg && !g_account[0]) return 1;
     char verifier[65], state[33], challenge[48], redirect[64];
     unsigned char hash[32];
     wchar_t wide[2048];
