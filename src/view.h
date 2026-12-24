@@ -82,10 +82,9 @@ static const char *solo_view(const char *payload, i64 cycle_end, i64 window, i64
     const char *err = NULL;
     if (google_load())
     {
-        peers_load();
         err = share_sync(payload, now);
         for (int i = 0; i < g_nreports; i++)
-            if (g_reports[i].text.n && strcmp(g_reports[i].mid, g_mid) != 0 && now - g_reports[i].at < REPORT_KEEP_MS) add_member(&pp, &np, g_reports[i].text.p, cycle_end, &acc);
+            if (g_reports[i].text.n && g_reports[i].keep && strcmp(g_reports[i].mid, g_mid) != 0 && now - g_reports[i].at < REPORT_KEEP_MS) add_member(&pp, &np, g_reports[i].text.p, cycle_end, &acc);
     }
     rank_people(pp, np, "{}");
     Update u;
@@ -156,8 +155,8 @@ static int update_main(void)
     const char *err = NULL;
     memset(&u, 0, sizeof u);
     load_config();
-    if (!update_fetch(&u)) err = TR("새 버전 정보를 가져오지 못했어요.", "Could not get the new version.");
-    else if (ver_num(u.ver.p) <= ver_num(VERSION)) err = TR("이미 최신 버전이에요.", "Already up to date.");
+    if (!update_fetch(&u)) err = TR("새 버전 정보 확인 실패", "Could not get the new version.");
+    else if (ver_num(u.ver.p) <= ver_num(VERSION)) err = TR("이미 최신 버전", "Already up to date.");
     if (!err) err = update_stage(&u);
     if (!err) err = update_apply_start(u.ver.p);
     if (err) log_to(L"update.log", err);

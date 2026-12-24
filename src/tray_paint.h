@@ -22,8 +22,8 @@
 #define WHO_SHOWN -2
 #define MAX_HITS 64
 
-enum { ACT_NONE, ACT_REFRESH, ACT_PIN, ACT_SAVE, ACT_BACK, ACT_CHIP, ACT_SHOW, ACT_WHO, ACT_FREE, ACT_SHAPE, ACT_LANG, ACT_SETTINGS, ACT_NOTES, ACT_INSTALL, ACT_PERSON, ACT_OTHER, ACT_OPEN, ACT_EXIT, ACT_ADD_ACCOUNT, ACT_GOOGLE, ACT_GOOGLE_LOGIN, ACT_GOOGLE_LOGOUT, ACT_LOGIN, ACT_TAB, ACT_ADD, ACT_DROP, ACT_CODE_SHOW, ACT_CODE_COPY, ACT_ASK_GO, ACT_KICK, ACT_LEAVE };
-enum { SHOW_TOTAL = 1, SHOW_RESET = 2, SHOW_BAR = 4, SHOW_ME = 8, SHOW_OTHERS = 16, SHOW_RUNOUT = 32 };
+enum { ACT_NONE, ACT_REFRESH, ACT_PIN, ACT_SAVE, ACT_BACK, ACT_CHIP, ACT_SHOW, ACT_WHO, ACT_FREE, ACT_SHAPE, ACT_LANG, ACT_SETTINGS, ACT_NOTES, ACT_INSTALL, ACT_PERSON, ACT_OTHER, ACT_OPEN, ACT_EXIT, ACT_ADD_ACCOUNT, ACT_GOOGLE, ACT_GOOGLE_LOGIN, ACT_GOOGLE_LOGOUT, ACT_LOGIN, ACT_TAB, ACT_ADD, ACT_DROP, ACT_CODE_COPY, ACT_ASK_GO, ACT_KICK, ACT_LEAVE, ACT_GIVE, ACT_KEEP, ACT_INVITE, ACT_INVITE_MORE, ACT_INVITE_END, ACT_JOIN_MORE, ACT_JOIN_END, ACT_YES, ACT_NO, ACT_BAR };
+enum { SHOW_TOTAL = 1, SHOW_RESET = 2, SHOW_BAR = 4, SHOW_ME = 8, SHOW_OTHERS = 16, SHOW_RUNOUT = 32, SHOW_MINE = 64 };
 enum { WHO_HIDE, WHO_DOT, WHO_BAR };
 enum { UPD_IDLE, UPD_INSTALLING, UPD_FAILED };
 
@@ -51,7 +51,7 @@ static char g_upd_error[200];
 static HANDLE g_adder;
 static const char *g_add_error;
 static int g_have_codex;
-static void *f_big, *f_name, *f_text, *f_small, *f_icon, *f_chev, *f_num, *f_num3, *g_dash;
+static void *f_big, *f_name, *f_text, *f_small, *f_icon, *f_chev, *f_num, *f_num3, *g_dash, *g_line_pen;
 
 static int view_load(void)
 {
@@ -249,7 +249,7 @@ static void paint_update(float y)
 {
     char t[64];
     int busy = g_upd == UPD_INSTALLING;
-    if (busy) lstrcpyA(t, TR("설치하는 중", "Installing"));
+    if (busy) lstrcpyA(t, TR("설치 중", "Installing"));
     else if (g_upd == UPD_FAILED) lstrcpyA(t, TR("다시 시도", "Try again"));
     else lstrcpyA(t, TR("업데이트", "Update"));
     float w = text_width(t, f_small) + 18;
@@ -420,10 +420,10 @@ static float paint_list(float y, float room)
 static float paint_register(float y)
 {
     const float L = 16, W = FULL_W - 32;
-    const char *ask = g_adder ? TR("브라우저에서 Codex 계정에 로그인해 주세요.", "Sign in to your Codex account in the browser.")
-                      : g_nlogins ? TR("어떤 Codex 계정을 볼까요?", "Which Codex account should be shown?")
-                      : g_have_codex ? TR("볼 Codex 계정으로 로그인해 주세요.", "Sign in to the Codex account you want to see.")
-                                     : TR("먼저 Codex를 설치해 주세요.", "Please install Codex first.");
+    const char *ask = g_adder ? TR("브라우저에서 Codex 계정 로그인", "Sign in to your Codex account in the browser.")
+                      : g_nlogins ? TR("표시할 Codex 계정 선택", "Which Codex account should be shown?")
+                      : g_have_codex ? TR("표시할 Codex 계정으로 로그인", "Sign in to the Codex account you want to see.")
+                                     : TR("Codex 설치 필요", "Please install Codex first.");
     const char *more = !g_have_codex ? TR("Codex 받기", "Get Codex")
                        : g_nlogins ? TR("계정 추가", "Add account") : TR("Codex 로그인", "Sign in to Codex");
     draw_text(ask, f_text, C_TEXT2, L - 2, y + 4, W, 20, 0);
@@ -439,7 +439,7 @@ static float paint_register(float y)
     add_hit(L, y, W, 32, ACT_LOGIN, 0);
     y += 40;
     if (g_add_error) draw_text(g_add_error, f_small, C_WARN, L - 2, y, W + 4, 16, 0);
-    else if (g_have_codex) draw_text(TR("평소 쓰는 Codex의 로그인은 바뀌지 않아요.", "Your usual Codex sign-in stays as it is."), f_small, C_TEXT3, L - 2, y, W + 4, 16, 0);
+    else if (g_have_codex) draw_text(TR("평소 쓰는 Codex 로그인은 그대로 유지", "Your usual Codex sign-in stays as it is."), f_small, C_TEXT3, L - 2, y, W + 4, 16, 0);
     else return y + 2;
     return y + 26;
 }
@@ -455,8 +455,8 @@ static float paint_full(float H)
     if (!g_account[0]) return paint_register(y);
     if (!g_view.at)
     {
-        draw_text(TR("첫 집계를 기다리는 중이에요.", "Waiting for the first report."), f_text, C_TEXT2, L - 2, y + 4, W, 20, 0);
-        draw_text(TR("Codex에 로그인하고 한 번 쓰면 표시돼요.", "Sign in to Codex and use it once to start."), f_small, C_TEXT3, L - 2, y + 25, W, 18, 0);
+        draw_text(TR("첫 집계 대기 중", "Waiting for the first report."), f_text, C_TEXT2, L - 2, y + 4, W, 20, 0);
+        draw_text(TR("Codex 로그인 후 한 번 사용하면 표시", "Sign in to Codex and use it once to start."), f_small, C_TEXT3, L - 2, y + 25, W, 18, 0);
         return y + 54;
     }
     sprintf(t, "%.0f%%", view_remain());
@@ -545,6 +545,17 @@ static int mini_empty(void)
 {
     int who[MAX_WHO];
     return !(g_show & (SHOW_TOTAL | SHOW_RESET | SHOW_BAR)) && !people(WHO_DOT, who) && !people(WHO_BAR, who);
+}
+
+static void total_bar(float x, float y, float w, float h)
+{
+    if (!(g_show & SHOW_MINE)) { stack_bar(g_view.pp, g_view.np, g_view.chat, g_view.bg, view_unknown(), x, y, w, h, 4); return; }
+    const Person *me = NULL;
+    double rest = other_used();
+    for (int i = 0; i < g_view.np; i++)
+        if (is_me(i)) me = &g_view.pp[i];
+        else rest += g_view.pp[i].used;
+    stack_bar(me, me != NULL, -1, 0, rest, x, y, w, h, 4);
 }
 
 static int shows(int bit) { return mini_empty() ? bit == SHOW_TOTAL : (g_show & bit) != 0; }
@@ -658,7 +669,7 @@ static float paint_tall(float H)
         turn(x, y + TALL_BAR);
         if (wide)
         {
-            stack_bar(g_view.pp, g_view.np, g_view.chat, g_view.bg, view_unknown(), 0, 0, TALL_BAR, wide, 4);
+            total_bar(0, 0, TALL_BAR, wide);
             time_mark(0, TALL_BAR, 0, wide, 3);
             off = wide + 8;
         }
@@ -715,7 +726,7 @@ static float paint_mini(float H)
     float y = 8;
     panel(g_paint_w, H);
     if (!shows(SHOW_TOTAL)) update_dot(g_paint_w - 11, 4);
-    if (!g_view.at) { draw_text(g_account[0] ? TR("집계 대기 중", "Waiting") : TR("눌러서 계정을 등록하세요", "Click to add an account"), f_text, C_TEXT2, L, y, W, 18, 0); return y + 28; }
+    if (!g_view.at) { draw_text(g_account[0] ? TR("집계 대기 중", "Waiting") : TR("눌러서 계정 등록", "Click to add an account"), f_text, C_TEXT2, L, y, W, 18, 0); return y + 28; }
     if (shows(SHOW_TOTAL))
     {
         sprintf(t, "%.0f%%", view_remain());
@@ -742,7 +753,7 @@ static float paint_mini(float H)
     if (shows(SHOW_BAR))
     {
         y += 3;
-        stack_bar(g_view.pp, g_view.np, g_view.chat, g_view.bg, view_unknown(), L, y, W, 12, 4);
+        total_bar(L, y, W, 12);
         time_mark(L, W, y, 12, 2);
         y += 18;
     }

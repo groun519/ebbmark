@@ -214,7 +214,7 @@ static int install_main(void)
     HANDLE one = CreateMutexW(NULL, TRUE, L"Local\\EbbmarkInstall");
     if (!one || GetLastError() == ERROR_ALREADY_EXISTS) return 0;
     int team = is_team();
-    if (team && say(TR(L"이 PC는 지금 디스코드로 사용량을 보내고 있어요.\n설치하면 디스코드로 보내지 않고, 이 PC에 연결된 계정만 보여줘요.\n\n설치할까요?",
+    if (team && say(TR(L"이 PC는 디스코드로 사용량을 보내는 중\n설치하면 디스코드 전송을 멈추고 이 PC에 연결된 계정만 표시\n\n설치하시겠습니까?",
                        L"This PC currently reports usage to Discord.\nInstalling stops that and shows only the account connected on this PC.\n\nInstall?"), MB_YESNO | MB_ICONQUESTION) != IDYES) return 0;
     stop_running();
     move_old();
@@ -236,7 +236,7 @@ static int install_main(void)
     {
         HANDLE back = start_watch(exe);
         if (back) CloseHandle(back);
-        say(TR(L"설치하지 못했어요. 잠시 뒤 다시 실행해 주세요.", L"Could not install. Please run it again in a moment."), MB_OK | MB_ICONERROR);
+        say(TR(L"설치 실패. 잠시 뒤 다시 실행", L"Could not install. Please run it again in a moment."), MB_OK | MB_ICONERROR);
         return 1;
     }
     if (team)
@@ -258,8 +258,8 @@ static int install_main(void)
 static int remove_main(void)
 {
     wchar_t path[PATH_CAP];
-    if (say(TR(L"Ebbmark를 제거할까요?\n이 PC의 구글 연결과 Ebbmark에서 한 Codex 로그인도 지워요.", L"Remove Ebbmark?\nThis also disconnects this PC from Google and deletes Codex sign-ins made in Ebbmark."), MB_YESNO | MB_ICONQUESTION) != IDYES) return 0;
-    int all = say(TR(L"설정과 사용량 기록도 지울까요?", L"Delete settings and usage records too?"), MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2) == IDYES;
+    if (say(TR(L"Ebbmark를 제거하시겠습니까?\n이 PC의 구글 연결과 Ebbmark에서 한 Codex 로그인도 삭제", L"Remove Ebbmark?\nThis also disconnects this PC from Google and deletes Codex sign-ins made in Ebbmark."), MB_YESNO | MB_ICONQUESTION) != IDYES) return 0;
+    int all = say(TR(L"설정과 사용량 기록도 삭제하시겠습니까?", L"Delete settings and usage records too?"), MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2) == IDYES;
     run_hidden(L"schtasks.exe", L"/Delete /F /TN Ebbmark");
     stop_running();
     logout_main();
@@ -275,7 +275,7 @@ static int remove_main(void)
         for (int i = 0; i < 20 && is_file(path) && !DeleteFileW(path); i++) Sleep(250);
     }
     if (all) tree_delete(g_app);
-    say(TR(L"제거했어요.", L"Ebbmark was removed."), MB_OK | MB_ICONINFORMATION);
+    say(TR(L"제거 완료", L"Ebbmark was removed."), MB_OK | MB_ICONINFORMATION);
     return 0;
 }
 

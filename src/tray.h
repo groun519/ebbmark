@@ -485,11 +485,12 @@ static void add_account(void)
     g_adder = spawn(L"--codex-login", NORMAL_PRIORITY_CLASS | CREATE_NO_WINDOW);
 }
 
-static void drop_account(int i)
+static void drop_account(const char *id)
 {
     wchar_t path[PATH_CAP];
+    int i = login_index(id);
     Account a = i < 0 ? g_mine : g_logins[i];
-    if (!room_confirm(TR(L"이 계정을 Ebbmark에서 뺄까요?\n평소 쓰는 Codex의 로그인은 그대로예요.", L"Remove this account from Ebbmark?\nYour usual Codex sign-in stays as it is."))) return;
+    if (strcmp(a.id, id) != 0) return;
     account_home(a.id, path);
     tree_delete(path);
     account_hide(a.id, 1);
@@ -542,7 +543,7 @@ static void check_adder(void)
         return;
     }
     if (g_account[0]) g_welcome = 0;
-    if (code != ADD_STOPPED) g_add_error = TR("로그인을 마치지 못했어요. 다시 시도해 주세요.", "Could not finish signing in. Please try again.");
+    if (code != ADD_STOPPED) g_add_error = TR("로그인 실패. 다시 시도", "Could not finish signing in. Please try again.");
     if (g_set) InvalidateRect(g_set, NULL, FALSE);
     redraw();
 }
@@ -554,15 +555,26 @@ static void do_action(int act, int arg)
     case ACT_REFRESH: refresh(); break;
     case ACT_TAB: settings_tab(arg); return;
     case ACT_ADD: room_reset(); pick_open(1); return;
-    case ACT_DROP: if (arg < g_nlogins) drop_account(arg); return;
-    case ACT_CODE_SHOW:
+    case ACT_DROP:
+        if (arg < g_nlogins) dialog_open(act, arg, arg < 0 ? g_mine.id : g_logins[arg].id, TR("Ebbmark에서 계정 빼기", "Remove this account"), TR("평소 쓰는 Codex 로그인은 그대로 유지", "Your usual Codex sign-in stays"), TR("빼기", "Remove"), 1);
+        return;
+    case ACT_YES:
+    case ACT_NO: dialog_end(act == ACT_YES); return;
+    case ACT_BAR: g_show = arg ? g_show | SHOW_MINE : g_show & ~SHOW_MINE; ui_save(); InvalidateRect(g_set, NULL, FALSE); break;
     case ACT_CODE_COPY:
     case ACT_ASK_GO:
     case ACT_KICK:
+    case ACT_GIVE:
+    case ACT_KEEP:
+    case ACT_INVITE:
+    case ACT_INVITE_MORE:
+    case ACT_INVITE_END:
+    case ACT_JOIN_MORE:
+    case ACT_JOIN_END:
     case ACT_LEAVE: room_action(act, arg); return;
     case ACT_GOOGLE: set_open(0); settings_open(g_inst_handle, 1); show_windows(); return;
     case ACT_GOOGLE_LOGIN: room_reset(); start_google(L"--login"); return;
-    case ACT_GOOGLE_LOGOUT: if (room_confirm(TR(L"구글 연결을 끊을까요?\n이 PC의 사용량이 함께 보기에서 지워져요.", L"Disconnect Google?\nThis PC's usage is removed from shared views."))) start_google(L"--logout"); return;
+    case ACT_GOOGLE_LOGOUT: dialog_open(act, 0, "", TR("구글 연결 끊기", "Disconnect Google"), TR("이 PC의 사용량이 파티에서 사라짐", "This PC's usage is removed from the party"), TR("끊기", "Disconnect"), 1); return;
     case ACT_LOGIN: add_account(); if (g_set) { settings_repaint(); return; } break;
     case ACT_ADD_ACCOUNT: if (arg < g_nlogins) { account_set(&g_logins[arg]); account_shown(); } return;
     case ACT_SETTINGS: set_open(0); settings_open(g_inst_handle, 0); show_windows(); return;
@@ -894,7 +906,7 @@ static void check_installer(void)
     wchar_t path[PATH_CAP];
     Str s = {0};
     wpath(path, g_app, L"update.log");
-    lstrcpyA(g_upd_error, TR("설치하지 못했어요.", "Could not install."));
+    lstrcpyA(g_upd_error, TR("설치 실패", "Could not install."));
     if (read_file(path, &s) && s.n > 20) { lstrcpynA(g_upd_error, s.p + 20, sizeof g_upd_error); trim(g_upd_error); }
     s_free(&s);
     g_upd = UPD_FAILED;
@@ -922,6 +934,7 @@ static void tick(void)
     check_installer();
     check_adder();
     check_sharer();
+    if (!g_fixed) invite_watch();
     if ((g_set || g_open) && !g_fixed)
     {
         Google was = g_google;
@@ -968,6 +981,7 @@ static LRESULT CALLBACK tray_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
     if (msg == WM_TIMER && (w == g_mini || w == g_full)) { slide_step(); return 0; }
     if (msg == WM_TIMER && g_set && w == g_set)
     {
+        if (wp == CLOCK_TIMER) { check_sharer(); clock_set(); InvalidateRect(w, NULL, FALSE); return 0; }
         KillTimer(w, wp);
         g_copied = 0;
         InvalidateRect(w, NULL, FALSE);
@@ -986,8 +1000,9 @@ static LRESULT CALLBACK tray_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
             code_hover(h && h->act == ACT_CODE_COPY);
         }
         if (msg == WM_MOVE) redraw();
-        if (msg == WM_LBUTTONDOWN && !hit_at((short)LOWORD(lp), (short)HIWORD(lp))) { pick_open(0); ReleaseCapture(); SendMessageW(w, WM_NCLBUTTONDOWN, HTCAPTION, 0); return 0; }
-        if (msg == WM_COMMAND && LOWORD(wp) == IDOK) { do_action(g_set_tab ? ACT_ASK_GO : ACT_SAVE, 0); return 0; }
+        if (msg == WM_LBUTTONDOWN && !hit_at((short)LOWORD(lp), (short)HIWORD(lp))) { if (!g_dlg.act) pick_open(0); ReleaseCapture(); SendMessageW(w, WM_NCLBUTTONDOWN, HTCAPTION, 0); return 0; }
+        if (msg == WM_COMMAND && LOWORD(wp) == IDOK) { do_action(g_dlg.act ? ACT_YES : g_set_tab ? ACT_ASK_GO : ACT_SAVE, 0); return 0; }
+        if (msg == WM_COMMAND && LOWORD(wp) == IDCANCEL && g_dlg.act) { dialog_end(0); return 0; }
         if (msg == WM_COMMAND && LOWORD(wp) == IDCANCEL) { settings_close(); show_windows(); return 0; }
         if (msg == WM_COMMAND && HIWORD(wp) == EN_CHANGE) { g_set_error = NULL; if (g_set_tab && g_ask) g_room_note = NULL; InvalidateRect(w, NULL, FALSE); return 0; }
         if (msg == WM_CTLCOLOREDIT)
@@ -1030,7 +1045,7 @@ static LRESULT CALLBACK tray_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
             const Hit *h = hit_at((short)LOWORD(lp), (short)HIWORD(lp));
             if (!h || h->act == ACT_NONE) return 0;
             int act = h->act, arg = h->arg;
-            if (act != ACT_LOGIN && act != ACT_ASK_GO) pick_open(0);
+            if (act != ACT_LOGIN && act != ACT_ASK_GO && act != ACT_JOIN_MORE) pick_open(0);
             do_action(act, arg);
             return 0;
         }
@@ -1077,6 +1092,7 @@ static int make_tools(void)
     p_GdipCreatePen1(C_TEXT1, 2.2f, 0, &g_hatch_pen);
     p_GdipCreatePen1(C_TEXT1, 1.6f, 0, &g_dash);
     p_GdipSetPenDashStyle(g_dash, 1);
+    p_GdipCreatePen1(C_TEXT1, 1.2f, 0, &g_line_pen);
     return 1;
 }
 

@@ -11,6 +11,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include <wchar.h>
 #include "version.h"
 #include "update_key.h"
@@ -94,6 +95,11 @@ static double g_alloc = -1;
 static char g_hook[512], g_registry[64], g_thread[64], g_account[64], g_name[128], g_device[128], g_mid[16];
 static int g_in_thread, g_v2, g_fixed;
 static char g_buf[32768];
+
+#define DAYS_FILE L"days.tsv"
+#define DAYS_KEEP 90
+#define DAYS_CAP 160
+typedef struct { int day; double was, now; } Day;
 
 static void wpath(wchar_t *out, const wchar_t *dir, const wchar_t *name)
 {
@@ -1310,6 +1316,44 @@ static void load_team_srv(void)
     s_free(&s);
 }
 
+static int by_day(const void *a, const void *b) { return ((const Day *)b)->day - ((const Day *)a)->day; }
+
+static void days_add(Str *p)
+{
+    static Day days[DAYS_CAP];
+    wchar_t path[PATH_CAP];
+    Str s = {0};
+    int n = 0;
+    wpath(path, g_store, DAYS_FILE);
+    if (read_file(path, &s) && s.n)
+        for (char *line = s.p; line && *line && n < DAYS_KEEP; line = strchr(line, '\n'), line = line ? line + 1 : NULL)
+            if (sscanf(line, "%d\t%lf", &days[n].day, &days[n].was) == 2) days[n++].now = 0;
+    for (int i = 0; i < g_nrecs; i++)
+    {
+        if (!rec_team(&g_recs[i])) continue;
+        time_t sec = (time_t)g_recs[i].sec;
+        struct tm *t = localtime(&sec);
+        int day = t ? (t->tm_year + 1900) * 10000 + (t->tm_mon + 1) * 100 + t->tm_mday : 0, k = 0;
+        while (k < n && days[k].day != day) k++;
+        if (!day || k == DAYS_CAP) continue;
+        if (k == n) { days[n].day = day; days[n].was = days[n].now = 0; n++; }
+        days[k].now += g_recs[i].units;
+    }
+    qsort(days, n, sizeof(Day), by_day);
+    if (n > DAYS_KEEP) n = DAYS_KEEP;
+    s_clear(&s);
+    s_cat(p, ",\"days\":[");
+    for (int i = 0; i < n; i++)
+    {
+        double units = days[i].now > days[i].was ? days[i].now : days[i].was;
+        s_fmt(&s, "%d\t%.0f\n", days[i].day, units);
+        s_fmt(p, "%s[%d,%.0f]", i ? "," : "", days[i].day, units);
+    }
+    s_cat(p, "]");
+    if (n) write_in(g_store, DAYS_FILE, s.p, s.n);
+    s_free(&s);
+}
+
 static int write_payload(i64 now)
 {
     load_team_srv();
@@ -1339,8 +1383,10 @@ static int write_payload(i64 now)
     s_json(&p, g_device);
     s_cat(&p, ",\"mid\":");
     s_json(&p, g_mid);
-    s_fmt(&p, ",\"cycleEnd\":%I64d,\"window\":%I64d,\"units\":%.0f,\"responses\":%d,\"updated\":%I64d,\"weekly\":%g,\"weeklyAt\":%I64d}",
+    s_fmt(&p, ",\"cycleEnd\":%I64d,\"window\":%I64d,\"units\":%.0f,\"responses\":%d,\"updated\":%I64d,\"weekly\":%g,\"weeklyAt\":%I64d",
           end, win, units, responses, now, fresh ? g_weekly : 0.0, fresh ? g_rate_at : start);
+    if (solo()) days_add(&p);
+    s_cat(&p, "}");
     int ok = write_in(g_store, L"payload.json", p.p, p.n);
     s_free(&p);
     save_state(now, start - win - DAY_MS);
@@ -2645,7 +2691,7 @@ static int others_main(void)
         if (strcmp(g_logins[i].id, g_account) == 0) continue;
         hash_name(g_logins[i].id, hash);
         account_store(g_logins[i].id, store);
-        wpath(room, store, ROOM_FILE);
+        wpath(room, store, PARTY_FILE);
         if (GetFileAttributesW(room) == INVALID_FILE_ATTRIBUTES) continue;
         for (int t = 0, missing = 1; t < 2 && missing; t++)
         {
@@ -2731,7 +2777,9 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmd, int show)
     if (strstr(cmd, "--codex-login")) return codex_login_main();
     if (strstr(cmd, "--uninstall")) return uninstall_main();
     if (strstr(cmd, "--remove")) return remove_main();
-    if (strstr(cmd, "--login") || strstr(cmd, "--join ")) return login_main(cmd);
+    if (strstr(cmd, "--login")) return login_main();
+    if (strstr(cmd, "--join ")) return join_main(cmd);
+    if (strstr(cmd, "--invite")) return invite_main();
     if (strstr(cmd, "--logout")) return logout_main();
     if (strstr(cmd, "--tray")) return tray_main(inst);
     if (!installed()) return install_main();

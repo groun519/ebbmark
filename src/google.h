@@ -7,7 +7,6 @@
 typedef struct { char refresh[512], email[96], access[2600]; i64 until; int dead, old; } Google;
 
 static Google g_google;
-static HINTERNET g_drive;
 
 typedef BOOL(WINAPI *Protect_t)(DATA_BLOB *, LPCWSTR, DATA_BLOB *, PVOID, void *, DWORD, DATA_BLOB *);
 
@@ -130,51 +129,34 @@ static const char *google_access(void)
     return err;
 }
 
-static int google_call(const char *host, HINTERNET *conn, const char *method, const char *path, const char *body, Str *out)
+static int net_call(const char *host, const char *method, const char *path, const char *headers, const char *body, Str *out)
 {
+    static struct { char host[48]; HINTERNET conn; } hosts[4];
     static HINTERNET inet;
-    Str h = {0};
+    int i = 0;
     if (!net_load()) return 0;
     if (!inet) inet = pOpen("Ebbmark/" VERSION, INTERNET_OPEN_TYPE_PRECONFIG, NULL, NULL, 0);
-    if (inet && !*conn) *conn = pConnect(inet, host, INTERNET_DEFAULT_HTTPS_PORT, NULL, NULL, INTERNET_SERVICE_HTTP, 0, 0);
-    if (!*conn) return 0;
+    while (i < 3 && hosts[i].conn && strcmp(hosts[i].host, host) != 0) i++;
+    if (inet && !hosts[i].conn)
+    {
+        lstrcpynA(hosts[i].host, host, sizeof hosts[i].host);
+        hosts[i].conn = pConnect(inet, host, INTERNET_DEFAULT_HTTPS_PORT, NULL, NULL, INTERNET_SERVICE_HTTP, 0, 0);
+    }
+    return hosts[i].conn ? http_on(hosts[i].conn, method, path, headers, body, body ? strlen(body) : 0, out) : 0;
+}
+
+static int drive(const char *method, const char *path, const char *body, Str *out)
+{
+    Str h = {0};
     s_cat(&h, "Authorization: Bearer ");
     s_cat(&h, g_google.access);
-    s_cat(&h, body ? "\r\nContent-Type: application/json\r\n" : "\r\n");
-    int st = http_on(*conn, method, path, h.p, body, body ? strlen(body) : 0, out);
+    s_cat(&h, !body ? "\r\n" : strncmp(path, "/upload/", 8) == 0 ? "\r\nContent-Type: text/plain\r\n" : "\r\nContent-Type: application/json\r\n");
+    int st = net_call("www.googleapis.com", method, path, h.p, body, out);
     s_free(&h);
     return st;
 }
 
-static int drive(const char *method, const char *path, const char *body, Str *out) { return google_call("www.googleapis.com", &g_drive, method, path, body, out); }
-
-#include "share.h"
-
-static int sha256(const char *data, size_t n, unsigned char *hash)
-{
-    HMODULE m = LoadLibraryW(L"bcrypt.dll");
-    BCryptOpenAlgorithmProvider_t open = m ? (BCryptOpenAlgorithmProvider_t)GetProcAddress(m, "BCryptOpenAlgorithmProvider") : NULL;
-    BCryptCreateHash_t create = m ? (BCryptCreateHash_t)GetProcAddress(m, "BCryptCreateHash") : NULL;
-    BCryptHashData_t add = m ? (BCryptHashData_t)GetProcAddress(m, "BCryptHashData") : NULL;
-    BCryptFinishHash_t finish = m ? (BCryptFinishHash_t)GetProcAddress(m, "BCryptFinishHash") : NULL;
-    BCryptGetProperty_t prop = m ? (BCryptGetProperty_t)GetProcAddress(m, "BCryptGetProperty") : NULL;
-    void *alg = NULL, *h = NULL;
-    ULONG cb = 0, got = 0;
-    if (!open || !create || !add || !finish || !prop || open(&alg, L"SHA256", NULL, 0) || prop(alg, L"ObjectLength", (PUCHAR)&cb, sizeof cb, &got, 0)) return 0;
-    unsigned char *obj = (unsigned char *)malloc(cb);
-    return !create(alg, &h, obj, cb, NULL, 0, 0) && !add(h, (PUCHAR)data, (ULONG)n, 0) && !finish(h, hash, 32, 0);
-}
-
-static void base64url(const unsigned char *b, int n, char *out)
-{
-    static const char T[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
-    unsigned v = 0;
-    int bits = 0;
-    for (int i = 0; i < n; i++)
-        for (v = v << 8 | b[i], bits += 8; bits >= 6; bits -= 6) *out++ = T[v >> (bits - 6) & 63];
-    if (bits) *out++ = T[v << (6 - bits) & 63];
-    *out = 0;
-}
+#include "party.h"
 
 static int query_value(const char *req, const char *key, Str *out)
 {
@@ -271,23 +253,23 @@ static const char *login_finish(const char *code, const char *verifier, const ch
     form_field(&form, "code_verifier", verifier);
     memset(&g_google, 0, sizeof g_google);
     if (google_post("/token", &form, &out) != 200 || !take_access(out.p) || !j_get_str(out.p, "refresh_token", &v) || !v.n || v.n >= sizeof g_google.refresh)
-        err = TR("구글 로그인을 마치지 못했어요. 다시 시도해 주세요.", "Could not finish signing in to Google. Please try again.");
+        err = TR("구글 로그인 실패. 다시 시도", "Could not finish signing in to Google. Please try again.");
     else
     {
         lstrcpyA(g_google.refresh, v.p);
         int st = drive("GET", "/drive/v3/about?fields=user(emailAddress)", NULL, &out);
         const char *user = st == 200 ? j_get_raw(out.p, "user", &e) : NULL;
         if (user && j_get_str(user, "emailAddress", &v)) lstrcpynA(g_google.email, v.p, sizeof g_google.email);
-        if (st == 403) err = TR("드라이브 권한이 없어요. 로그인할 때 권한을 허용해 주세요.", "Drive access is missing. Please allow it when signing in.");
+        if (st == 403) err = TR("드라이브 권한 없음. 로그인할 때 권한 허용 필요", "Drive access is missing. Please allow it when signing in.");
         else if (old.refresh[0] && (old.old || (g_google.email[0] && _stricmp(old.email, g_google.email) != 0)))
         {
             next = g_google;
             g_google = old;
             google_forget();
             g_google = next;
-            rooms_clear();
+            parties_clear();
         }
-        if (!err && !google_save()) err = TR("로그인 정보를 저장하지 못했어요.", "Could not save the sign-in.");
+        if (!err && !google_save()) err = TR("로그인 정보 저장 실패", "Could not save the sign-in.");
         if (st != 200)
         {
             char msg[64];
@@ -301,59 +283,56 @@ static const char *login_finish(const char *code, const char *verifier, const ch
     return err;
 }
 
-static int login_main(const char *cmd)
+static int sign_in(void)
 {
-    char join[96] = "";
-    const char *arg = strstr(cmd, "--join ");
-    if (arg) sscanf(arg + 7, "%95s", join);
-    if (arg && !id_ok(join)) return 1;
     HANDLE stop = CreateEventW(NULL, TRUE, FALSE, L"Local\\EbbmarkLoginStop");
     SetEvent(stop);
     HANDLE mutex = CreateMutexW(NULL, FALSE, L"Local\\EbbmarkLogin");
     DWORD held = WaitForSingleObject(mutex, 5000);
-    if (held != WAIT_OBJECT_0 && held != WAIT_ABANDONED) return 1;
+    if (held != WAIT_OBJECT_0 && held != WAIT_ABANDONED) return 0;
     ResetEvent(stop);
-    load_config();
-    google_load();
     char verifier[65], state[33], challenge[48], redirect[64];
     unsigned char hash[32];
     wchar_t wide[2048];
     int port = 0;
     Str url = {0}, code = {0}, b = {0};
     SOCKET ls = login_listen(&port);
-    if (!google_ready() || ls == INVALID_SOCKET || !random_hex(verifier) || !random_hex(verifier + 32) || !random_hex(state) || !sha256(verifier, 64, hash)) return 1;
+    if (!google_ready() || ls == INVALID_SOCKET || !random_hex(verifier) || !random_hex(verifier + 32) || !random_hex(state) || !sha256(verifier, 64, hash)) return 0;
     base64url(hash, 32, challenge);
     sprintf(redirect, "http://127.0.0.1:%d", port);
     s_cat(&url, "https://accounts.google.com/o/oauth2/v2/auth?response_type=code&access_type=offline&code_challenge_method=S256");
     form_field(&url, "client_id", GOOGLE_ID);
     form_field(&url, "redirect_uri", redirect);
     form_field(&url, "scope", "https://www.googleapis.com/auth/drive.file");
-    form_field(&url, "prompt", arg ? "consent" : "select_account consent");
-    if (arg)
-    {
-        form_field(&url, "trigger_onepick", "true");
-        form_field(&url, "file_ids", join);
-        if (g_google.email[0]) form_field(&url, "login_hint", g_google.email);
-    }
+    form_field(&url, "prompt", "select_account consent");
     form_field(&url, "code_challenge", challenge);
     form_field(&url, "state", state);
-    if (!to_wide(url.p, wide, 2048) || (INT_PTR)ShellExecuteW(NULL, L"open", wide, NULL, NULL, SW_SHOWNORMAL) <= 32) return 1;
+    if (!to_wide(url.p, wide, 2048) || (INT_PTR)ShellExecuteW(NULL, L"open", wide, NULL, NULL, SW_SHOWNORMAL) <= 32) return 0;
     SOCKET s = login_answer(ls, state, stop, &code);
     closesocket(ls);
-    if (s == INVALID_SOCKET) return 1;
-    const char *err = code.n ? login_finish(code.p, verifier, redirect) : TR("로그인을 취소했어요.", "Sign-in was cancelled.");
-    if (!err && arg) err = share_join(join);
-    page_head(&b, arg ? TR("Ebbmark 초대", "Ebbmark invitation") : TR("Ebbmark 구글 연결", "Ebbmark Google link"));
+    if (s == INVALID_SOCKET) return 0;
+    const char *err = code.n ? login_finish(code.p, verifier, redirect) : TR("로그인 취소됨", "Sign-in was cancelled.");
+    page_head(&b, TR("Ebbmark 구글 연결", "Ebbmark Google link"));
     s_cat(&b, "<p>");
-    html(&b, err ? err : arg ? TR("들어갔어요. 이 창은 닫아도 돼요.", "You are in. You can close this window.")
-                             : TR("연결됐어요. 이 창은 닫아도 돼요.\n다른 PC에서도 같은 구글 계정으로 로그인하면 합쳐져요.", "Connected. You can close this window.\nSign in with the same Google account on your other PCs to combine them."));
+    html(&b, err ? err : TR("연결 완료. 이 창은 닫아도 됨\n같은 구글 계정으로 로그인한 PC끼리 자동으로 합쳐짐", "Connected. You can close this window.\nPCs signed in with the same Google account are combined."));
     s_cat(&b, "</p></main>");
     respond(s, 200, "text/html", &b);
     closesocket(s);
+    ReleaseMutex(mutex);
     log_to(L"google.log", err ? "sign-in failed" : "signed in");
-    if (!err) ask_refresh();
-    return err != NULL;
+    return err == NULL;
 }
+
+static int login_main(void)
+{
+    load_config();
+    google_load();
+    if (!sign_in()) return 1;
+    ask_refresh();
+    return 0;
+}
+
+#include "invite.h"
 
 static int logout_main(void)
 {
@@ -363,7 +342,8 @@ static int logout_main(void)
     google_forget();
     wpath(path, g_data, GOOGLE_FILE);
     DeleteFileW(path);
-    rooms_clear();
+    parties_clear();
+    data_delete(INVITE_FILE);
     ask_refresh();
     return 0;
 }

@@ -156,6 +156,8 @@ typedef LONG(WINAPI *BCryptImportKeyPair_t)(void *, void *, LPCWSTR, void **, PU
 typedef LONG(WINAPI *BCryptVerifySignature_t)(void *, void *, PUCHAR, ULONG, PUCHAR, ULONG, ULONG);
 typedef LONG(WINAPI *BCryptGenRandom_t)(void *, PUCHAR, ULONG, ULONG);
 
+#include "lock.h"
+
 static int unhex(const char *s, unsigned char *out, int n)
 {
     if ((int)strlen(s) != n * 2) return 0;
@@ -196,9 +198,7 @@ static int signature_ok(const Str *msg, const char *sig_hex)
 static int random_hex(char *out)
 {
     unsigned char b[16];
-    HMODULE m = LoadLibraryW(L"bcrypt.dll");
-    BCryptGenRandom_t gen = m ? (BCryptGenRandom_t)GetProcAddress(m, "BCryptGenRandom") : NULL;
-    if (!gen || gen(NULL, b, sizeof b, 2)) return 0;
+    if (!random_bytes(b, sizeof b)) return 0;
     for (int i = 0; i < 16; i++) sprintf(out + i * 2, "%02x", b[i]);
     return 1;
 }
@@ -208,15 +208,15 @@ static const char *update_stage(const Update *u)
     Str exe = {0}, msg = {0};
     char path[160];
     sprintf(path, RELEASE_PATH "/download/v%s/Ebbmark.exe", u->ver.p);
-    if (release_get(path, &exe) != 200 || exe.n < 2 || exe.p[0] != 'M' || exe.p[1] != 'Z') return TR("업데이트 파일을 내려받지 못했어요.", "Could not download the update.");
+    if (release_get(path, &exe) != 200 || exe.n < 2 || exe.p[0] != 'M' || exe.p[1] != 'Z') return TR("업데이트 파일 다운로드 실패", "Could not download the update.");
     s_cat(&msg, SIGN_PREFIX);
     s_cat(&msg, u->ver.p);
     s_cat(&msg, "\n");
     s_cat(&msg, u->notes.p);
     s_cat(&msg, "\n");
     s_add(&msg, exe.p, exe.n);
-    if (!signature_ok(&msg, u->sig.p)) return TR("서명이 맞지 않아서 설치하지 않았어요. GitHub에 알려주세요.", "Not installed: the signature does not match. Please report it on GitHub.");
-    if (!write_atomic(L"update.exe", exe.p, exe.n)) return TR("업데이트 파일을 저장하지 못했어요.", "Could not save the update.");
+    if (!signature_ok(&msg, u->sig.p)) return TR("서명 불일치로 설치 중단. GitHub에 신고 필요", "Not installed: the signature does not match. Please report it on GitHub.");
+    if (!write_atomic(L"update.exe", exe.p, exe.n)) return TR("업데이트 파일 저장 실패", "Could not save the update.");
     return NULL;
 }
 
@@ -225,11 +225,11 @@ static const char *update_apply_start(const char *ver)
     wchar_t exe[PATH_CAP], prev[PATH_CAP], args[64];
     wpath(exe, g_app, L"Ebbmark.exe");
     wpath(prev, g_app, L"Ebbmark.prev.exe");
-    if (!CopyFileW(exe, prev, FALSE)) return TR("이전 버전을 백업하지 못했어요.", "Could not back up the current version.");
+    if (!CopyFileW(exe, prev, FALSE)) return TR("이전 버전 백업 실패", "Could not back up the current version.");
     wsprintfW(args, L"--apply %S", ver);
     HANDLE p = spawn_exe(prev, args, DETACHED_PROCESS | CREATE_BREAKAWAY_FROM_JOB, FALSE);
     if (!p) p = spawn_exe(prev, args, DETACHED_PROCESS, FALSE);
-    if (!p) return TR("설치를 시작하지 못했어요.", "Could not start the install.");
+    if (!p) return TR("설치 시작 실패", "Could not start the install.");
     CloseHandle(p);
     return NULL;
 }

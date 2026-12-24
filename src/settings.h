@@ -1,7 +1,8 @@
 #define ICON_BACK "\xEE\x9C\xAB"
 #define ICON_CHECK "\xEE\x9C\xBE"
 #define Y_SHOW 294
-#define Y_WHO 350
+#define Y_BAR 350
+#define Y_WHO 380
 #define Y_SHAPE (Y_WHO + 4 + 26 * who_rows())
 #define Y_FREE (Y_SHAPE + 30)
 #define Y_LANG (Y_SHAPE + 68)
@@ -25,7 +26,7 @@ static void *f_check;
 
 static int who_rows(void)
 {
-    int fit = (int)((g_room - 506) / 26);
+    int fit = (int)((g_room - 536) / 26);
     if (fit > 6) fit = 6;
     if (fit < 1) fit = 1;
     return g_view.np < fit ? g_view.np : fit;
@@ -110,6 +111,8 @@ static void settings_repaint(void)
     UpdateWindow(g_set);
 }
 
+static void start_google(const wchar_t *args);
+
 #include "room.h"
 
 static void paint_tabs(float x, float y)
@@ -132,8 +135,8 @@ static void paint_settings(void)
     add_hit(8, 9, 28, 26, ACT_BACK, 0);
     draw_text(TR("설정", "Settings"), f_name, C_TEXT1, 36, 11, 100, 22, 0);
     if (!g_fixed) paint_tabs(FULL_W - 62, 12);
-    if (g_set_tab) { paint_accounts(); return; }
-    float y = paint_field(Y_NAME, W, TR("별명", "Nickname"), TR("별명이 같은 PC는 합쳐져요", "Same nickname merges PCs")) + 6, x = L;
+    if (g_set_tab) { paint_accounts(); paint_dialog(); return; }
+    float y = paint_field(Y_NAME, W, TR("별명", "Nickname"), TR("별명이 같은 PC는 하나로 합침", "Same nickname merges PCs")) + 6, x = L;
     for (int i = 0; i < g_view.np; i++)
     {
         float w = text_width(g_view.pp[i].name, f_small) + 14;
@@ -144,15 +147,17 @@ static void paint_settings(void)
         x += w + 6;
     }
     paint_field(Y_DEVICE, W, TR("기기 이름", "Device name"), "");
-    paint_field(Y_ALLOC, 90, TR("배정량", "Share"), TR("비워두면 표시하지 않아요", "Leave empty to hide"));
+    paint_field(Y_ALLOC, 90, TR("배정량", "Share"), TR("비워두면 표시 안 함", "Leave empty to hide"));
     draw_text("%", f_name, C_TEXT2, L + 96, Y_ALLOC + 5, 30, 22, 0);
     if (g_set_error) draw_text(g_set_error, f_small, C_WARN, L + 124, Y_ALLOC + 8, W - 122, 16, 2);
     draw_text(TR("작은 창에 표시", "Small window"), f_text, C_TEXT2, L - 2, Y_SHOW - 24, 120, 18, 0);
-    draw_text(TR("누르면 바로 적용돼요", "Applies right away"), f_small, C_TEXT3, FULL_W - 216, Y_SHOW - 22, 202, 16, 2);
+    draw_text(TR("바로 적용", "Applies right away"), f_small, C_TEXT3, FULL_W - 216, Y_SHOW - 22, 202, 16, 2);
     paint_show(L, Y_SHOW, TR("전체 남은 %", "Total remaining %"), SHOW_TOTAL);
-    paint_show(L, Y_SHOW + 26, TR("전체 막대", "Total bar"), SHOW_BAR);
     paint_show(FULL_W / 2, Y_SHOW, TR("리셋 시간", "Reset time"), SHOW_RESET);
-    paint_show(FULL_W / 2, Y_SHOW + 26, TR("소진 예상", "Run-out estimate"), SHOW_RUNOUT);
+    paint_show(L, Y_SHOW + 26, TR("소진 예상", "Run-out estimate"), SHOW_RUNOUT);
+    const char *bars[] = {TR("모두", "Everyone"), TR("나만", "Only me")};
+    paint_show(L, Y_BAR, TR("전체 막대", "Total bar"), SHOW_BAR);
+    paint_choice(Y_BAR, "", bars, 2, (g_show & SHOW_MINE) != 0, ACT_BAR);
     int who[MAX_WHO], n = people(WHO_ALL, who), rows = who_rows();
     if (g_who_first > n - rows) g_who_first = n - rows;
     for (int k = 0; k < rows; k++) paint_who(Y_WHO + 26 * k, who[g_who_first + k]);
@@ -161,7 +166,7 @@ static void paint_settings(void)
     fill_rect(L, Y_LANG - 10, W, 1, C_LINE);
     paint_choice(Y_LANG, TR("언어", "Language"), langs, 2, g_lang, ACT_LANG);
     paint_check(L, Y_FREE, TR("자유롭게 놓기", "Place freely"), g_free, ACT_FREE, 0);
-    draw_text(g_free ? TR("놓은 자리에 그대로 있어요", "Stays where you drop it") : TR("가까운 가장자리로 붙어요", "Snaps to the nearest edge"), f_small, C_TEXT3, FULL_W - 216, Y_FREE + 1, 202, 16, 2);
+    draw_text(g_free ? TR("놓은 자리에 고정", "Stays where you drop it") : TR("가까운 가장자리에 붙음", "Snaps to the nearest edge"), f_small, C_TEXT3, FULL_W - 216, Y_FREE + 1, 202, 16, 2);
     int dirty = settings_dirty();
     fill_round(L, Y_SAVE, W, FIELD_H, 6, dirty ? C_GREEN : C_FIELD);
     draw_text(TR("저장", "Save"), f_name, dirty ? C_TEXT1 : C_MUTED, L, Y_SAVE + 5, W, 22, 1);
@@ -224,6 +229,7 @@ static void settings_close(void)
     if (!g_set) return;
     HWND w = g_set;
     room_reset();
+    g_clock = 0;
     g_set = g_edit_ask = NULL;
     DestroyWindow(w);
 }
@@ -246,6 +252,7 @@ static void settings_tab(int tab)
     HWND edits[] = {g_edit_name, g_edit_device, g_edit_alloc};
     g_set_tab = tab;
     room_reset();
+    invite_load(&g_invite);
     g_room_scroll = 0;
     for (int i = 0; i < 3; i++) ShowWindow(edits[i], tab ? SW_HIDE : SW_SHOWNA);
     if (tab)
@@ -256,6 +263,7 @@ static void settings_tab(int tab)
         google_load();
         room_load();
     }
+    clock_set();
     settings_repaint();
     SetFocus(tab ? g_set : g_edit_name);
 }
@@ -359,9 +367,9 @@ static int settings_save(void)
         if (*p == '|') *p = '/';
     double a = strtod(alloc, &end);
     g_set_error = NULL;
-    if (!name[0]) g_set_error = TR("별명을 적어주세요", "Enter a nickname");
-    else if (alloc[0] && (*end || a < 0 || a > 100)) g_set_error = TR("0에서 100 사이 숫자로 적어주세요", "Enter a number from 0 to 100");
-    else if (!settings_write(name, device, alloc)) g_set_error = TR("저장하지 못했어요", "Could not save");
+    if (!name[0]) g_set_error = TR("별명 입력 필요", "Enter a nickname");
+    else if (alloc[0] && (*end || a < 0 || a > 100)) g_set_error = TR("0~100 사이 숫자만 가능", "Enter a number from 0 to 100");
+    else if (!settings_write(name, device, alloc)) g_set_error = TR("저장 실패", "Could not save");
     InvalidateRect(g_set, NULL, FALSE);
     if (g_set_error) return 0;
     char old_name[128], old_device[128];
