@@ -7,6 +7,7 @@
 #define RELEASE_PATH "/groun519/ebbmark/releases"
 #define RELEASE_URL L"https://github.com/groun519/ebbmark/releases/tag/v"
 #define UPDATE_CHECK_MS (6 * HOUR_MS)
+#define UPDATE_HINT_MS 300000LL
 #define SIGN_PREFIX "Ebbmark-update\n"
 
 static int ver_num(const char *v)
@@ -124,6 +125,19 @@ static void update_recheck(void)
     if (f == INVALID_HANDLE_VALUE) return;
     SetFileTime(f, NULL, NULL, &old);
     CloseHandle(f);
+}
+
+static void update_hint(const char *seen)
+{
+    wchar_t path[PATH_CAP];
+    WIN32_FILE_ATTRIBUTE_DATA fa;
+    Str text = {0}, ver = {0};
+    if (!ver_ok(seen) || ver_num(seen) <= ver_num(VERSION)) return;
+    wpath(path, g_data, L"update.json");
+    int known = read_file(path, &text) && text.n && j_get_str(text.p, "ver", &ver) && ver_ok(ver.p) && ver_num(ver.p) >= ver_num(seen);
+    if (!known && GetFileAttributesExW(path, GetFileExInfoStandard, &fa) && now_ms() - ft_ms(fa.ftLastWriteTime) > UPDATE_HINT_MS) update_recheck();
+    s_free(&text);
+    s_free(&ver);
 }
 
 static int update_known(Update *u)

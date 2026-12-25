@@ -1,17 +1,22 @@
 #include "tray_paint.h"
+#include "notes.h"
 
 #define WM_TRAY (WM_APP + 1)
 
 #define MENU_TIMER 3
 #define HOVER_TIMER 4
 #define FOLD_TIMER 5
+#define NOTE_TIMER 8
+#define NOTE_LEAVE_MS 300
+#define SEEN_MS 1500
 
 static int g_open, g_welcome;
 static float g_scale = 1;
 static HWND g_tray, g_full, g_mini, g_ghost, g_note, g_slide_win;
 static HICON g_icon;
 static HANDLE g_child, g_installer, g_quit;
-static DWORD g_child_at, g_hidden_at, g_trimmed_at;
+static DWORD g_child_at, g_hidden_at, g_trimmed_at, g_opened_at, g_note_left;
+static HWND g_note_owner;
 static HINSTANCE g_inst_handle;
 static POINT g_note_at;
 
@@ -21,6 +26,8 @@ static int installed(void);
 #include "snap.h"
 #include "settings.h"
 #include "fold.h"
+
+static const Hit *hit_at(int px, int py);
 
 static float measure(float (*paint)(float), int *w, int *h)
 {
@@ -97,23 +104,55 @@ static void present(HWND win, float (*paint)(float))
     ReleaseDC(NULL, screen);
 }
 
-static void show_notes(int on)
+static void notes_hide(void)
+{
+    if (!g_notes_open) return;
+    g_notes_open = 0;
+    KillTimer(g_tray, NOTE_TIMER);
+    ShowWindow(g_note, SW_HIDE);
+}
+
+static void notes_show(HWND owner, int kind)
 {
     RECT r, wa;
     int w, h;
-    if (g_notes_open == on) return;
-    g_notes_open = on;
-    if (on)
-    {
-        GetWindowRect(g_full, &r);
-        area_at((r.left + r.right) / 2, (r.top + r.bottom) / 2, &wa);
-        measure(paint_note, &w, &h);
-        g_note_at.x = r.left + (int)(14 * g_scale);
-        g_note_at.y = r.top - h - (int)(6 * g_scale);
-        if (g_note_at.y < wa.top) g_note_at.y = r.top + (int)(40 * g_scale);
-        present(g_note, paint_note);
-    }
-    SetWindowPos(g_note, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | (on ? SWP_SHOWWINDOW : SWP_HIDEWINDOW));
+    g_note_left = 0;
+    if (g_notes_open && g_note_owner == owner && g_note_kind == kind) return;
+    notes_load(kind);
+    if (!g_nitems) { notes_hide(); return; }
+    g_note_owner = owner;
+    g_notes_open = 1;
+    GetWindowRect(owner, &r);
+    area_at((r.left + r.right) / 2, (r.top + r.bottom) / 2, &wa);
+    measure(paint_note, &w, &h);
+    g_note_at.x = owner == g_set ? (r.left + r.right - w) / 2 : r.left + (int)(14 * g_scale);
+    g_note_at.y = owner == g_set ? r.bottom - (int)(32 * g_scale) - h : r.top - h - (int)(6 * g_scale);
+    if (g_note_at.y < wa.top) g_note_at.y = r.top + (int)(40 * g_scale);
+    present(g_note, paint_note);
+    SetWindowPos(g_note, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+    SetTimer(g_tray, NOTE_TIMER, 100, NULL);
+}
+
+static int shows_notes(const Hit *h) { return h && (h->act == ACT_NOTES || h->act == ACT_INSTALL); }
+
+static void notes_step(void)
+{
+    POINT p, at;
+    DWORD now = GetTickCount();
+    GetCursorPos(&p);
+    HWND under = WindowFromPoint(p);
+    at = p;
+    ScreenToClient(g_note_owner, &at);
+    if (under == g_note || (under == g_note_owner && shows_notes(hit_at(at.x, at.y)))) { g_note_left = 0; return; }
+    if (!g_note_left) g_note_left = now ? now : 1;
+    if (now - g_note_left >= NOTE_LEAVE_MS) notes_hide();
+}
+
+static void notes_scroll(int delta)
+{
+    if (g_note_over <= 0) return;
+    g_note_scroll -= delta / 4.0f;
+    present(g_note, paint_note);
 }
 
 static HICON make_icon(void)
@@ -168,13 +207,16 @@ static void ui_load(void)
     Str s = {0};
     wpath(path, g_data, L"ui.tsv");
     int read = read_file(path, &s) && s.n;
+    if (!read) lstrcpyA(g_seen, VERSION);
     if (read) sscanf(s.p, "tip\t%*d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d", &g_pinned, &g_placed, &g_right, &g_bottom, &g_show, &g_free, &g_spot_x, &g_spot_y, &g_shape, &g_lang);
     for (char *p = read ? strchr(s.p, '\n') : NULL; p && p[1];)
     {
         char *line = p + 1, *f[3];
         p = strchr(line, '\n');
         if (p) *p = 0;
-        if (split(line, f, 3) == 3 && strcmp(f[0], "who") == 0) who_add(f[2], atoi(f[1]));
+        int n = split(line, f, 3);
+        if (n == 3 && strcmp(f[0], "who") == 0) who_add(f[2], atoi(f[1]));
+        else if (n == 2 && strcmp(f[0], "seen") == 0) lstrcpynA(g_seen, f[1], sizeof g_seen);
     }
     s_free(&s);
     g_vertical = tall_at(g_spot_x, g_spot_y);
@@ -193,6 +235,7 @@ static void ui_save(void)
         view_text(&s, g_who[k].name);
         s_cat(&s, "\n");
     }
+    if (g_seen[0]) s_fmt(&s, "seen\t%s\n", g_seen);
     write_atomic(L"ui.tsv", s.p, s.n);
     s_free(&s);
 }
@@ -265,9 +308,10 @@ static void set_open(int open)
     if (GetCapture() == g_full) ReleaseCapture();
     g_open = open;
     g_brief = g_welcome = 0;
-    show_notes(0);
+    notes_hide();
     if (open)
     {
+        g_opened_at = GetTickCount();
         g_first = 0;
         if (!g_fixed) google_load();
         find_room();
@@ -280,6 +324,11 @@ static void set_open(int open)
     {
         if (g_fold_big) end_fold(1);
         g_hidden_at = GetTickCount();
+        if (just_updated() && !has_update() && g_hidden_at - g_opened_at >= SEEN_MS)
+        {
+            lstrcpyA(g_seen, VERSION);
+            ui_save();
+        }
         if (g_upd != UPD_INSTALLING) g_upd = UPD_IDLE;
     }
     show_windows();
@@ -362,6 +411,7 @@ static int hovered(void)
     HWND win[] = {g_tab, g_open ? g_full : g_mini};
     if (GetCapture() == win[1]) return 1;
     GetCursorPos(&p);
+    if (g_notes_open && WindowFromPoint(p) == g_note) { last = p; return 1; }
     for (int i = 0; i < 2; i++)
         if (IsWindowVisible(win[i]) && GetWindowRect(win[i], &r) && InflateRect(&r, reach, reach) && PtInRect(&r, p)) { last = p; return 1; }
     return g_brief && p.x == last.x && p.y == last.y;
@@ -388,10 +438,10 @@ static void hover_step(void)
     }
     else
     {
-        if (!g_left_at) g_left_at = now | 1;
+        if (!g_left_at) g_left_at = now ? now : 1;
         if (now - g_left_at < LEAVE_MS) return;
         g_hover = 0;
-        show_notes(0);
+        notes_hide();
         if (g_brief) set_open(0);
         else show_tab();
     }
@@ -628,8 +678,7 @@ static void do_action(int act, int arg)
     case ACT_NOTES:
     {
         wchar_t url[128];
-        if (!has_update()) return;
-        wsprintfW(url, L"%s%S", RELEASE_URL, g_view.ver);
+        wsprintfW(url, L"%s%S", RELEASE_URL, arg == NOTE_UPDATE && has_update() ? g_view.ver : VERSION);
         ShellExecuteW(NULL, L"open", url, NULL, NULL, SW_SHOWNORMAL);
         return;
     }
@@ -646,6 +695,7 @@ static void do_action(int act, int arg)
 static void scroll(HWND w, int delta)
 {
     static int left;
+    if (g_notes_open) { notes_scroll(delta); return; }
     if (w == g_set && g_set_tab)
     {
         g_room_scroll -= delta / 4;
@@ -837,7 +887,7 @@ static int drag(HWND win, UINT msg)
             return 1;
         }
         moved = g_moving = 1;
-        show_notes(0);
+        notes_hide();
         SetWindowPos(win, NULL, x, y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
         if (now - last_at >= 15)
         {
@@ -979,6 +1029,7 @@ static LRESULT CALLBACK tray_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
     }
     if (msg == WM_TIMER && w == g_tray && wp == HOVER_TIMER) { hover_step(); return 0; }
     if (msg == WM_TIMER && w == g_tray && wp == FOLD_TIMER) { fold_step(); return 0; }
+    if (msg == WM_TIMER && w == g_tray && wp == NOTE_TIMER) { notes_step(); return 0; }
     if (msg == WM_TIMER && (w == g_mini || w == g_full)) { slide_step(); return 0; }
     if (msg == WM_TIMER && g_set && w == g_set)
     {
@@ -999,6 +1050,7 @@ static LRESULT CALLBACK tray_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
         {
             const Hit *h = hit_at((short)LOWORD(lp), (short)HIWORD(lp));
             code_hover(h && h->act == ACT_CODE_COPY);
+            if (shows_notes(h)) notes_show(w, h->arg);
         }
         if (msg == WM_MOVE) redraw();
         if (msg == WM_LBUTTONDOWN && !hit_at((short)LOWORD(lp), (short)HIWORD(lp))) { if (!g_dlg.act) pick_open(0); ReleaseCapture(); SendMessageW(w, WM_NCLBUTTONDOWN, HTCAPTION, 0); return 0; }
@@ -1017,6 +1069,11 @@ static LRESULT CALLBACK tray_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
     {
         g_hovering = 1;
         SetTimer(g_tray, HOVER_TIMER, 50, NULL);
+    }
+    if (w == g_note)
+    {
+        if (msg == WM_MOUSEACTIVATE) return MA_NOACTIVATE;
+        if (msg == WM_MOUSEWHEEL) { notes_scroll((short)HIWORD(wp)); return 0; }
     }
     if (w == g_tab)
     {
@@ -1037,7 +1094,7 @@ static LRESULT CALLBACK tray_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
         if (msg == WM_MOUSEMOVE && w == g_full)
         {
             const Hit *h = hit_at((short)LOWORD(lp), (short)HIWORD(lp));
-            show_notes(h && h->act == ACT_NOTES && g_view.notes[0]);
+            if (shows_notes(h)) notes_show(w, h->act == ACT_NOTES ? h->arg : NOTE_UPDATE);
             return 0;
         }
         if (msg == WM_MOUSEWHEEL) { scroll(w, (short)HIWORD(wp)); return 0; }
@@ -1080,6 +1137,7 @@ static int make_tools(void)
     p_GdipCreateFont(fam, 32, 1, 2, &f_big);
     p_GdipCreateFont(fam, 14, 1, 2, &f_name);
     p_GdipCreateFont(fam, 12, 0, 2, &f_text);
+    p_GdipCreateFont(fam, 12, 1, 2, &f_bold);
     p_GdipCreateFont(fam, 11, 0, 2, &f_small);
     p_GdipCreateFont(icons, 13, 0, 2, &f_icon);
     p_GdipCreateFont(icons, 8, 0, 2, &f_chev);
@@ -1123,7 +1181,7 @@ static int tray_main(HINSTANCE inst)
     g_mini = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_LAYERED | WS_EX_NOACTIVATE, wc.lpszClassName, L"Ebbmark mini", WS_POPUP, 0, 0, 0, 0, NULL, NULL, inst, NULL);
     g_ghost = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_LAYERED | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT, wc.lpszClassName, L"Ebbmark ghost", WS_POPUP, 0, 0, 0, 0, NULL, NULL, inst, NULL);
     g_tab = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_LAYERED | WS_EX_NOACTIVATE, wc.lpszClassName, L"Ebbmark tab", WS_POPUP, 0, 0, 0, 0, NULL, NULL, inst, NULL);
-    g_note = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_LAYERED | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT, wc.lpszClassName, L"Ebbmark note", WS_POPUP, 0, 0, 0, 0, NULL, NULL, inst, NULL);
+    g_note = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_LAYERED | WS_EX_NOACTIVATE, wc.lpszClassName, L"Ebbmark note", WS_POPUP, 0, 0, 0, 0, NULL, NULL, inst, NULL);
     if (!g_tray || !g_full || !g_mini || !g_ghost || !g_tab || !g_note) return 1;
     if (installed()) register_app();
     ui_load();

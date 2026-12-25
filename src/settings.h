@@ -7,7 +7,8 @@
 #define Y_FREE (Y_SHAPE + 30)
 #define Y_LANG (Y_SHAPE + 68)
 #define Y_SAVE (Y_SHAPE + 104)
-#define SET_H (Y_SHAPE + 152)
+#define Y_VER (Y_SHAPE + 142)
+#define SET_H (Y_SHAPE + 168)
 #define SEG_W 74
 #define WHO_W 52
 #define Y_NAME 66
@@ -26,7 +27,7 @@ static void *f_check;
 
 static int who_rows(void)
 {
-    int fit = (int)((g_room - 536) / 26);
+    int fit = (int)((g_room - 552) / 26);
     if (fit > 6) fit = 6;
     if (fit < 1) fit = 1;
     return g_view.np < fit ? g_view.np : fit;
@@ -112,6 +113,7 @@ static void settings_repaint(void)
 }
 
 static void start_google(const wchar_t *args);
+static void notes_hide(void);
 
 #include "room.h"
 
@@ -171,6 +173,12 @@ static void paint_settings(void)
     fill_round(L, Y_SAVE, W, FIELD_H, 6, dirty ? C_GREEN : C_FIELD);
     draw_text(TR("저장", "Save"), f_name, dirty ? C_TEXT1 : C_MUTED, L, Y_SAVE + 5, W, 22, 1);
     if (dirty) add_hit(L, Y_SAVE, W, FIELD_H, ACT_SAVE, 0);
+    char ver[32];
+    sprintf(ver, TR("버전 %s", "Version %s"), VERSION);
+    float w = text_width(ver, f_small), vx = (FULL_W - w - 18) / 2;
+    draw_text(ver, f_small, C_TEXT3, vx, Y_VER + 2, w + 8, 16, 0);
+    draw_text(ICON_INFO, f_icon, C_TEXT3, vx + w, Y_VER + 3, 22, 20, 1);
+    add_hit(vx, Y_VER - 2, w + 24, 23, ACT_NOTES, NOTE_VERSION);
 }
 
 static void settings_paint(HWND w)
@@ -228,6 +236,7 @@ static void settings_close(void)
 {
     if (!g_set) return;
     HWND w = g_set;
+    notes_hide();
     room_reset();
     g_clock = 0;
     g_set = g_edit_ask = NULL;

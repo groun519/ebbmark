@@ -35,13 +35,6 @@ static int write_view(const Person *pp, int np, const Acc *acc, i64 cycle_end, i
     {
         s_cat(&s, "U\t");
         view_text(&s, u->ver.p);
-        for (const char *p = u->notes.p; *p;)
-        {
-            size_t n = strcspn(p, "\n");
-            s_cat(&s, "\nN\t");
-            s_add(&s, p, n);
-            p += n + (p[n] == '\n');
-        }
         s_cat(&s, "\n");
     }
     for (int i = 0; i < np; i++)
@@ -85,8 +78,14 @@ static const char *solo_view(const char *payload, i64 cycle_end, i64 window, i64
     if (google_load())
     {
         err = share_sync(payload, now);
+        Str ver = {0};
         for (int i = 0; i < g_nreports; i++)
-            if (g_reports[i].text.n && g_reports[i].keep && strcmp(g_reports[i].mid, g_mid) != 0 && now - g_reports[i].at < REPORT_KEEP_MS) add_member(&pp, &np, g_reports[i].text.p, cycle_end, &acc);
+        {
+            if (!g_reports[i].text.n || !g_reports[i].keep || strcmp(g_reports[i].mid, g_mid) == 0 || now - g_reports[i].at >= REPORT_KEEP_MS) continue;
+            add_member(&pp, &np, g_reports[i].text.p, cycle_end, &acc);
+            if (j_get_str(g_reports[i].text.p, "ver", &ver)) update_hint(ver.p);
+        }
+        s_free(&ver);
     }
     rank_people(pp, np, "{}");
     Update u;

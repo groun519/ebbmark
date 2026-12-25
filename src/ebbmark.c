@@ -1437,6 +1437,8 @@ static int relaunch(HANDLE mutex, SOCKET ls)
     return 0;
 }
 
+static void update_recheck(void);
+
 static int watch_main(int fast)
 {
     HANDLE mutex = CreateMutexW(NULL, TRUE, L"Local\\EbbmarkWatch");
@@ -1444,7 +1446,7 @@ static int watch_main(int fast)
     HANDLE quit = CreateEventW(NULL, TRUE, FALSE, L"Local\\EbbmarkQuit"), knock = WSACreateEvent();
     ResetEvent(quit);
     HANDLE refresh = CreateEventW(NULL, FALSE, FALSE, REFRESH_EVENT);
-    CreateEventW(NULL, FALSE, FALSE, ASK_SERVER_EVENT);
+    SetEvent(CreateEventW(NULL, FALSE, FALSE, ASK_SERVER_EVENT));
     SOCKET ls = update_listen(knock);
     HANDLE tray = spawn(L"--tray", NORMAL_PRIORITY_CLASS | DETACHED_PROCESS);
     if (tray) CloseHandle(tray);
@@ -1465,6 +1467,7 @@ static int watch_main(int fast)
     if (!first_run) SetPriorityClass(GetCurrentProcess(), PROCESS_MODE_BACKGROUND_BEGIN);
     load_team_srv();
     choose_team(now_ms());
+    update_recheck();
     setup_watches();
     full_walk();
     if (first_run) SetPriorityClass(GetCurrentProcess(), PROCESS_MODE_BACKGROUND_BEGIN);

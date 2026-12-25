@@ -41,7 +41,9 @@ function pack(notes) {
   const sig = crypto.sign('sha256', signed, { key: fs.readFileSync(keyPath), dsaEncoding: 'ieee-p1363' }).toString('hex');
   fs.rmSync(out, { recursive: true, force: true });
   fs.mkdirSync(out, { recursive: true });
-  fs.writeFileSync(join(out, 'update.json'), JSON.stringify({ ver: version, notes: text, sig }));
+  const older = readJson(historyPath, []).filter(r => r.version !== version);
+  const log = [{ version, notes }, ...older].slice(0, 10).map(r => ({ ver: r.version, notes: r.notes.map(n => '· ' + n).join('\n') }));
+  fs.writeFileSync(join(out, 'update.json'), JSON.stringify({ ver: version, notes: text, sig, log }));
   fs.writeFileSync(join(out, 'Ebbmark.exe'), exe);
   fs.writeFileSync(join(out, 'notes.md'), notes.map(n => '- ' + n).join('\n') + '\n');
   console.log(`packed v${version} in ${out}`);

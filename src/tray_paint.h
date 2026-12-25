@@ -25,10 +25,11 @@
 enum { ACT_NONE, ACT_REFRESH, ACT_PIN, ACT_SAVE, ACT_BACK, ACT_CHIP, ACT_SHOW, ACT_WHO, ACT_FREE, ACT_SHAPE, ACT_LANG, ACT_SETTINGS, ACT_NOTES, ACT_INSTALL, ACT_PERSON, ACT_OTHER, ACT_OPEN, ACT_EXIT, ACT_ADD_ACCOUNT, ACT_GOOGLE, ACT_GOOGLE_LOGIN, ACT_GOOGLE_LOGOUT, ACT_LOGIN, ACT_TAB, ACT_ADD, ACT_DROP, ACT_CODE_COPY, ACT_ASK_GO, ACT_KICK, ACT_LEAVE, ACT_GIVE, ACT_KEEP, ACT_INVITE, ACT_INVITE_MORE, ACT_INVITE_END, ACT_JOIN_MORE, ACT_JOIN_END, ACT_YES, ACT_NO, ACT_BAR };
 enum { SHOW_TOTAL = 1, SHOW_RESET = 2, SHOW_BAR = 4, SHOW_ME = 8, SHOW_OTHERS = 16, SHOW_RUNOUT = 32, SHOW_MINE = 64 };
 enum { WHO_HIDE, WHO_DOT, WHO_BAR };
+enum { NOTE_UPDATE, NOTE_FRESH, NOTE_VERSION };
 enum { UPD_IDLE, UPD_INSTALLING, UPD_FAILED };
 
 typedef struct { float x, y, w, h; int act, arg; } Hit;
-typedef struct { i64 at, cycle_end, window; double weekly, chat, bg, dive, sorted; int tickets; char ver[16], notes[1000]; int np; Person *pp; } View;
+typedef struct { i64 at, cycle_end, window; double weekly, chat, bg, dive, sorted; int tickets; char ver[16]; int np; Person *pp; } View;
 
 typedef struct { int mode; char name[128]; } Who;
 typedef enum { ROW_PERSON, ROW_DEVICE, ROW_OTHER, ROW_CHAT, ROW_DIVE, ROW_BACKGROUND, ROW_PENDING, ROW_UNKNOWN } RowKind;
@@ -47,11 +48,11 @@ static int g_show = SHOW_TOTAL | SHOW_RESET | SHOW_BAR | SHOW_ME;
 static float g_paint_w;
 static u64 g_expanded[16];
 static DWORD g_wait_view;
-static char g_upd_error[200];
+static char g_upd_error[200], g_seen[16];
 static HANDLE g_adder;
 static const char *g_add_error;
 static int g_have_codex;
-static void *f_big, *f_name, *f_text, *f_small, *f_icon, *f_chev, *f_num, *f_num3, *g_dash, *g_line_pen;
+static void *f_big, *f_name, *f_bold, *f_text, *f_small, *f_icon, *f_chev, *f_num, *f_num3, *g_dash, *g_line_pen;
 
 static int view_load(void)
 {
@@ -83,11 +84,6 @@ static int view_load(void)
             g_view.tickets = n >= 10 ? atoi(f[9]) : 0;
         }
         else if (kind == 'U' && n >= 2) lstrcpynA(g_view.ver, f[1], sizeof g_view.ver);
-        else if (kind == 'N' && n >= 2 && strlen(g_view.notes) + strlen(f[1]) + 2 < sizeof g_view.notes)
-        {
-            strcat(g_view.notes, f[1]);
-            strcat(g_view.notes, "\n");
-        }
         else if (kind == 'P' && n >= 6)
         {
             g_view.pp = (Person *)realloc(g_view.pp, sizeof(Person) * (g_view.np + 1));
@@ -198,6 +194,7 @@ static float view_elapsed(void)
     return clamp01((double)(now_ms() - (g_view.cycle_end - g_view.window)) / (double)g_view.window);
 }
 
+static int just_updated(void) { return !ver_ok(g_seen) || ver_num(g_seen) < ver_num(VERSION); }
 static int has_update(void) { return ver_ok(g_view.ver) && ver_num(g_view.ver) > ver_num(VERSION); }
 
 static int expanded(const char *name)
@@ -289,7 +286,17 @@ static void paint_update(float y)
     draw_text(t, f_small, C_TEXT1, 10, y + 1, w + 8, 17, 1);
     if (!busy) add_hit(14, y - 3, w, 25, ACT_INSTALL, 0);
     draw_text(ICON_INFO, f_icon, C_TEXT2, 16 + w, y + 2, 24, 20, 1);
-    add_hit(16 + w, y - 3, 24, 25, ACT_NOTES, 0);
+    add_hit(16 + w, y - 3, 24, 25, ACT_NOTES, NOTE_UPDATE);
+}
+
+static void paint_updated(float y)
+{
+    char t[64];
+    sprintf(t, TR("%s로 업데이트됨", "Updated to %s"), VERSION);
+    float w = text_width(t, f_text);
+    draw_text(t, f_text, C_NEW, 14, y + 1, w + 8, 18, 0);
+    draw_text(ICON_INFO, f_icon, C_TEXT2, 14 + w, y + 2, 24, 20, 1);
+    add_hit(14, y - 3, w + 24, 25, ACT_NOTES, NOTE_FRESH);
 }
 
 static float paint_header(float y)
@@ -297,6 +304,7 @@ static float paint_header(float y)
     char t[64];
     float x = FULL_W - 12;
     if (has_update()) paint_update(y);
+    else if (just_updated()) paint_updated(y);
     else draw_text(TR("남은 사용량", "Remaining"), f_text, C_TEXT2, 14, y + 1, 100, 18, 0);
     x -= 24;
     draw_text(ICON_GEAR, f_icon, C_TEXT2, x, y + 2, 24, 20, 1);
@@ -669,21 +677,6 @@ static float tall_width(void)
     float need = nw + (n == 1 ? 20 : vw + 34);
     if (n && need > width) width = need;
     return width > 150 ? 150 : width;
-}
-
-static float paint_note(float H)
-{
-    wchar_t ws[1000];
-    int n = MultiByteToWideChar(CP_UTF8, 0, g_view.notes, -1, ws, 1000) - 2;
-    if (n <= 0) return 0;
-    RectF_ r = {10, 8, FULL_W - 48, 400}, box = {0, 0, 0, 0};
-    p_GdipMeasureString(g_gfx, ws, n, f_small, &r, NULL, &box, NULL, NULL);
-    g_paint_w = box.Width + 21;
-    fill_round(0, 0, g_paint_w, box.Height + 16, 7, C_ALLOC);
-    fill_round(1, 1, g_paint_w - 2, box.Height + 14, 6, C_FIELD);
-    p_GdipSetSolidFillColor(g_brush, C_TEXT1);
-    p_GdipDrawString(g_gfx, ws, n, f_small, &r, NULL, g_brush);
-    return box.Height + 16;
 }
 
 static float center(const char *t, void *font, DWORD c, float y, float h)
