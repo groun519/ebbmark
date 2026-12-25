@@ -589,6 +589,7 @@ static Cyc *cyc_find(unsigned reset, int create)
 static unsigned g_srv_team;
 static i64 g_srv_team_at;
 static double g_srv_used, g_srv_win;
+static int g_tickets;
 
 static int spans_overlap(const Cyc *a, const Cyc *b)
 {
@@ -1425,6 +1426,7 @@ static SOCKET update_listen(HANDLE ev);
 static void update_accept(SOCKET ls, HANDLE ev);
 
 #define REFRESH_EVENT L"Local\\EbbmarkRefresh"
+#define ASK_SERVER_EVENT L"Local\\EbbmarkAskServer"
 
 static int relaunch(HANDLE mutex, SOCKET ls)
 {
@@ -1442,6 +1444,7 @@ static int watch_main(int fast)
     HANDLE quit = CreateEventW(NULL, TRUE, FALSE, L"Local\\EbbmarkQuit"), knock = WSACreateEvent();
     ResetEvent(quit);
     HANDLE refresh = CreateEventW(NULL, FALSE, FALSE, REFRESH_EVENT);
+    CreateEventW(NULL, FALSE, FALSE, ASK_SERVER_EVENT);
     SOCKET ls = update_listen(knock);
     HANDLE tray = spawn(L"--tray", NORMAL_PRIORITY_CLASS | DETACHED_PROCESS);
     if (tray) CloseHandle(tray);
@@ -1665,8 +1668,9 @@ static int http(const char *method, const char *suffix, const char *ctype, const
 typedef struct { char id[48]; i64 base_at, at; double base, val; } Snap;
 static Snap *g_snaps;
 static int g_nsnaps;
-static i64 g_srv_cycle, g_fetched, g_plan_at, g_plan_end;
-static double g_k, g_chat, g_bg;
+static i64 g_srv_cycle, g_fetched, g_plan_at, g_plan_end, g_plan_start;
+static double g_k, g_chat, g_bg, g_dive, g_sorted;
+static int g_ask_server;
 
 static Snap *snap_find(const char *id, int create)
 {
@@ -1692,11 +1696,12 @@ static void load_server(i64 cs)
         {
             char *next = strchr(line, '\n');
             if (next) *next++ = 0;
-            char *f[7];
-            int n = split(line, f, 7);
+            char *f[8];
+            int n = split(line, f, 8);
             if (line[0] == 'C' && n >= 4) { g_srv_cycle = _atoi64(f[1]); g_k = strtod(f[2], NULL); g_fetched = _atoi64(f[3]); }
-            else if (line[0] == 'Z' && n >= 5) { g_srv_team = (unsigned)strtoul(f[1], NULL, 10); g_srv_team_at = _atoi64(f[2]); g_srv_used = strtod(f[3], NULL); g_srv_win = strtod(f[4], NULL); }
-            else if (line[0] == 'P' && n >= 5) { g_plan_at = _atoi64(f[1]); g_plan_end = _atoi64(f[2]); g_chat = strtod(f[3], NULL); g_bg = strtod(f[4], NULL); }
+            else if (line[0] == 'Z' && n >= 5) { g_srv_team = (unsigned)strtoul(f[1], NULL, 10); g_srv_team_at = _atoi64(f[2]); g_srv_used = strtod(f[3], NULL); g_srv_win = strtod(f[4], NULL); g_tickets = n >= 6 ? atoi(f[5]) : 0; }
+            else if (line[0] == 'P' && n >= 8) { g_plan_at = _atoi64(f[1]); g_plan_end = _atoi64(f[2]); g_plan_start = _atoi64(f[3]); g_chat = strtod(f[4], NULL); g_bg = strtod(f[5], NULL); g_dive = strtod(f[6], NULL); g_sorted = strtod(f[7], NULL); }
+            else if (line[0] == 'P') g_fetched = 0;
             else if (line[0] == 'S' && n >= 6)
             {
                 Snap *sn = snap_find(f[1], 1);
@@ -1726,8 +1731,8 @@ static void save_server(i64 cs)
 {
     Str s = {0};
     s_fmt(&s, "C\t%I64d\t%.12g\t%I64d\n", g_srv_cycle, g_k, g_fetched);
-    if (g_plan_at) s_fmt(&s, "P\t%I64d\t%I64d\t%.6f\t%.6f\n", g_plan_at, g_plan_end, g_chat, g_bg);
-    if (g_srv_team) s_fmt(&s, "Z\t%u\t%I64d\t%.6f\t%.6f\n", g_srv_team, g_srv_team_at, g_srv_used, g_srv_win);
+    if (g_plan_at) s_fmt(&s, "P\t%I64d\t%I64d\t%I64d\t%.6f\t%.6f\t%.6f\t%.6f\n", g_plan_at, g_plan_end, g_plan_start, g_chat, g_bg, g_dive, g_sorted);
+    if (g_srv_team) s_fmt(&s, "Z\t%u\t%I64d\t%.6f\t%.6f\t%d\n", g_srv_team, g_srv_team_at, g_srv_used, g_srv_win, g_tickets);
     for (int i = 0; i < g_nsnaps; i++)
     {
         Snap *sn = &g_snaps[i];
@@ -1777,21 +1782,27 @@ static int arr_next(const char **p, const char **elem)
     return 1;
 }
 
+static int plan_in_week(i64 start, i64 cs) { return start >= cs - HOUR_MS; }
+
 static void parse_plan(const char *body, i64 cs, i64 window)
 {
     const char *pe, *periods = j_get_raw(body, "periods", &pe), *it = periods, *e;
     if (!periods || *periods != '[') return;
     Str v = {0}, key = {0};
-    i64 best = 0;
-    double chat = 0, bg = 0;
+    i64 best = 0, start = 0;
+    double chat = 0, bg = 0, dive = 0, sorted = 0;
     while (arr_next(&it, &e))
     {
         if ((i64)(j_get_num(e, "window_minutes") * 60000.0) != window) continue;
         if (!j_get_str(e, "ends_at", &v)) continue;
         i64 end = parse_iso(v.p);
-        if (end <= cs + DAY_MS || end <= best) continue;
+        if (!j_get_str(e, "starts_at", &v)) continue;
+        i64 from = parse_iso(v.p);
+        if (!plan_in_week(from, cs) || end <= best) continue;
         best = end;
-        chat = bg = 0;
+        start = from;
+        chat = bg = dive = 0;
+        sorted = j_get_num(e, "used_basis_points") / 100.0;
         const char *be, *bd = j_get_raw(e, "breakdowns", &be), *bi = bd, *b;
         if (!bd || *bd != '[') continue;
         while (arr_next(&bi, &b))
@@ -1806,6 +1817,7 @@ static void parse_plan(const char *body, i64 cs, i64 window)
                 double pct = j_get_num(r, "basis_points") / 100.0;
                 if (surface && strncmp(key.p, "work_", 5) == 0) chat += pct;
                 if (source && strcmp(key.p, "user") != 0 && strcmp(key.p, "subagent") != 0) bg += pct;
+                if (source && strcmp(key.p, "skydive") == 0) dive += pct;
             }
         }
     }
@@ -1813,8 +1825,11 @@ static void parse_plan(const char *body, i64 cs, i64 window)
     {
         g_plan_at = parse_iso(v.p);
         g_plan_end = best;
+        g_plan_start = start;
         g_chat = chat;
         g_bg = bg;
+        g_dive = dive;
+        g_sorted = sorted;
     }
     s_free(&v);
     s_free(&key);
@@ -1835,7 +1850,7 @@ static const char *server_sync(i64 cs, i64 window, i64 now)
         else if (credits_between(t, sn->at, now) > 0) behind = 1;
     }
     i64 since = now - g_fetched;
-    int due = since >= 50 * 60000LL || (behind && since >= 15 * 60000LL) || (missing && since >= 5 * 60000LL);
+    int due = (g_ask_server && since >= 30000) || since >= 50 * 60000LL || (behind && since >= 15 * 60000LL) || (missing && since >= 5 * 60000LL);
     if (!due) return NULL;
     Str token = {0}, account = {0}, headers = {0}, body = {0}, out = {0}, v = {0};
     const char *err = NULL;
@@ -1907,6 +1922,8 @@ static const char *server_sync(i64 cs, i64 window, i64 now)
             g_srv_win = secs / 60.0;
         }
     }
+    const char *te, *tickets = st == 200 ? j_get_raw(out.p, "rate_limit_reset_credits", &te) : NULL;
+    if (st == 200) g_tickets = tickets && *tickets == '{' ? (int)j_get_num(tickets, "available_count") : 0;
     pClose(conn);
     pClose(inet);
 done:
@@ -2037,7 +2054,7 @@ static const char *code_block(const char *content, const char **end)
 typedef struct { char label[64]; double units, used; } Dev;
 typedef struct { char name[128]; double units, used, est, alloc; i64 updated; Dev dev[MAX_DEV]; int ndev, has_alloc; DWORD color; } Person;
 typedef struct { char key[256]; char id[64]; } Member;
-typedef struct { double weekly, chat, bg; i64 weekly_at, plan_at; } Acc;
+typedef struct { double weekly, chat, bg, dive, sorted; i64 weekly_at, plan_at, tickets_at; int tickets; } Acc;
 
 static void add_member(Person **pp, int *np, const char *obj, i64 cycle_end, Acc *acc)
 {
@@ -2074,7 +2091,17 @@ static void add_member(Person **pp, int *np, const char *obj, i64 cycle_end, Acc
     {
         i64 at = (i64)j_get_num(obj, "weeklyAt"), plan = (i64)j_get_num(obj, "planAt");
         if (at > acc->weekly_at) { acc->weekly_at = at; acc->weekly = j_get_num(obj, "weekly"); }
-        if (plan > acc->plan_at) { acc->plan_at = plan; acc->chat = j_get_num(obj, "chat"); acc->bg = j_get_num(obj, "bg"); }
+        const char *se, *sorted = j_get_raw(obj, "sorted", &se);
+        if (plan >= ce - (i64)j_get_num(obj, "window") && (plan > acc->plan_at || (plan == acc->plan_at && sorted && acc->sorted < 0)))
+        {
+            acc->plan_at = plan;
+            acc->chat = j_get_num(obj, "chat");
+            acc->bg = j_get_num(obj, "bg");
+            acc->dive = j_get_num(obj, "dive");
+            acc->sorted = sorted ? strtod(sorted, NULL) : -1;
+        }
+        i64 ticket = (i64)j_get_num(obj, "ticketsAt");
+        if (ticket > acc->tickets_at) { acc->tickets_at = ticket; acc->tickets = (int)j_get_num(obj, "tickets"); }
     }
     s_free(&name);
     s_free(&dev);
@@ -2702,6 +2729,14 @@ static int others_main(void)
     return 0;
 }
 
+static int server_asked(void)
+{
+    HANDLE ev = OpenEventW(SYNCHRONIZE, FALSE, ASK_SERVER_EVENT);
+    int asked = ev && WaitForSingleObject(ev, 0) == WAIT_OBJECT_0;
+    if (ev) CloseHandle(ev);
+    return asked;
+}
+
 static int push_main(const char *cmd)
 {
     int other = strstr(cmd, "--push ") != NULL;
@@ -2722,6 +2757,7 @@ static int push_main(const char *cmd)
     i64 cs = end - window, asof;
     double pct, est;
     load_state();
+    g_ask_server = !other && server_asked();
     const char *serr = server_sync(cs, window, now);
     if (solo() && (i64)g_srv_team * 1000 > now && !same_reset((unsigned)(end / 1000), g_srv_team))
     {
@@ -2737,8 +2773,10 @@ static int push_main(const char *cmd)
     while (payload.n && payload.p[payload.n - 1] != '}') payload.n--;
     if (payload.n) payload.n--;
     payload.p[payload.n] = 0;
-    int plan = g_plan_at && g_plan_end > cs + DAY_MS;
+    int plan = g_plan_at >= cs && plan_in_week(g_plan_start, cs);
     s_fmt(&payload, ",\"pct\":%.4f,\"est\":%.4f,\"asOf\":%I64d,\"chat\":%.4f,\"bg\":%.4f,\"planAt\":%I64d", pct, est, asof, plan ? g_chat : 0.0, plan ? g_bg : 0.0, plan ? g_plan_at : 0);
+    if (plan) s_fmt(&payload, ",\"dive\":%.4f,\"sorted\":%.4f", g_dive, g_sorted);
+    if (g_srv_team_at) s_fmt(&payload, ",\"tickets\":%d,\"ticketsAt\":%I64d", g_tickets, g_srv_team_at);
     if (g_alloc >= 0) s_fmt(&payload, ",\"alloc\":%.2f", g_alloc);
     s_cat(&payload, ",\"ver\":\"" VERSION "\"}");
     if (!solo() && !net_init()) { log_to(L"push.log", "network init failed"); return 1; }

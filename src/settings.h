@@ -153,7 +153,7 @@ static void paint_settings(void)
     draw_text(TR("작은 창에 표시", "Small window"), f_text, C_TEXT2, L - 2, Y_SHOW - 24, 120, 18, 0);
     draw_text(TR("바로 적용", "Applies right away"), f_small, C_TEXT3, FULL_W - 216, Y_SHOW - 22, 202, 16, 2);
     paint_show(L, Y_SHOW, TR("전체 남은 %", "Total remaining %"), SHOW_TOTAL);
-    paint_show(FULL_W / 2, Y_SHOW, TR("리셋 시간", "Reset time"), SHOW_RESET);
+    paint_show(FULL_W / 2, Y_SHOW, TR("초기화 시간", "Reset time"), SHOW_RESET);
     paint_show(L, Y_SHOW + 26, TR("소진 예상", "Run-out estimate"), SHOW_RUNOUT);
     const char *bars[] = {TR("모두", "Everyone"), TR("나만", "Only me")};
     paint_show(L, Y_BAR, TR("전체 막대", "Total bar"), SHOW_BAR);

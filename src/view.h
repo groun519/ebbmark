@@ -30,7 +30,7 @@ static void view_text(Str *s, const char *z)
 static int write_view(const Person *pp, int np, const Acc *acc, i64 cycle_end, i64 window, i64 now, const Update *u)
 {
     Str s = {0};
-    s_fmt(&s, "V\t%I64d\t%I64d\t%I64d\t%.4f\t%.4f\t%.4f\n", now, cycle_end, window, acc->weekly, acc->plan_at ? acc->chat : -1.0, acc->bg);
+    s_fmt(&s, "V\t%I64d\t%I64d\t%I64d\t%.4f\t%.4f\t%.4f\t%.4f\t%.4f\t%d\n", now, cycle_end, window, acc->weekly, acc->plan_at ? acc->chat : -1.0, acc->bg, acc->dive, acc->plan_at ? acc->sorted : 0.0, acc->tickets);
     if (u && u->ver.n)
     {
         s_cat(&s, "U\t");
@@ -61,14 +61,16 @@ static int write_view(const Person *pp, int np, const Acc *acc, i64 cycle_end, i
     return ok;
 }
 
-static int ask_refresh(void)
+static int signal_event(const wchar_t *name)
 {
-    HANDLE ev = OpenEventW(EVENT_MODIFY_STATE, FALSE, REFRESH_EVENT);
+    HANDLE ev = OpenEventW(EVENT_MODIFY_STATE, FALSE, name);
     if (!ev) return 0;
     SetEvent(ev);
     CloseHandle(ev);
     return 1;
 }
+
+static int ask_refresh(void) { return signal_event(REFRESH_EVENT); }
 
 #include "google.h"
 

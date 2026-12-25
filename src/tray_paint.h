@@ -28,10 +28,10 @@ enum { WHO_HIDE, WHO_DOT, WHO_BAR };
 enum { UPD_IDLE, UPD_INSTALLING, UPD_FAILED };
 
 typedef struct { float x, y, w, h; int act, arg; } Hit;
-typedef struct { i64 at, cycle_end, window; double weekly, chat, bg; char ver[16], notes[1000]; int np; Person *pp; } View;
+typedef struct { i64 at, cycle_end, window; double weekly, chat, bg, dive, sorted; int tickets; char ver[16], notes[1000]; int np; Person *pp; } View;
 
 typedef struct { int mode; char name[128]; } Who;
-typedef enum { ROW_PERSON, ROW_DEVICE, ROW_OTHER, ROW_CHAT, ROW_BACKGROUND, ROW_UNKNOWN } RowKind;
+typedef enum { ROW_PERSON, ROW_DEVICE, ROW_OTHER, ROW_CHAT, ROW_DIVE, ROW_BACKGROUND, ROW_PENDING, ROW_UNKNOWN } RowKind;
 typedef struct { RowKind kind; int person, device; float h; } Row;
 
 static View g_view;
@@ -66,10 +66,10 @@ static int view_load(void)
     memset(&g_view, 0, sizeof g_view);
     for (char *line = s.p; line && *line;)
     {
-        char *nl = strchr(line, '\n'), *f[8];
+        char *nl = strchr(line, '\n'), *f[10];
         if (nl) *nl = 0;
         char kind = line[0];
-        int n = split(line, f, 8);
+        int n = split(line, f, 10);
         if (kind == 'V' && n >= 7)
         {
             g_view.at = _atoi64(f[1]);
@@ -78,6 +78,9 @@ static int view_load(void)
             g_view.weekly = strtod(f[4], NULL);
             g_view.chat = strtod(f[5], NULL);
             g_view.bg = strtod(f[6], NULL);
+            g_view.dive = n >= 8 ? strtod(f[7], NULL) : 0;
+            g_view.sorted = n >= 9 ? strtod(f[8], NULL) : -1;
+            g_view.tickets = n >= 10 ? atoi(f[9]) : 0;
         }
         else if (kind == 'U' && n >= 2) lstrcpynA(g_view.ver, f[1], sizeof g_view.ver);
         else if (kind == 'N' && n >= 2 && strlen(g_view.notes) + strlen(f[1]) + 2 < sizeof g_view.notes)
@@ -158,6 +161,35 @@ static double view_unknown(void)
     for (int i = 0; i < g_view.np; i++) known += g_view.pp[i].used;
     if (g_view.chat >= 0) known += g_view.chat + (g_view.bg > 0 ? g_view.bg : 0);
     return g_view.weekly > known ? g_view.weekly - known : 0;
+}
+
+static double view_pending(void)
+{
+    double unknown = view_unknown(), late = g_view.sorted < 0 ? 0 : g_view.weekly - g_view.sorted;
+    return late < 0 ? 0 : late < unknown ? late : unknown;
+}
+
+static const char *view_tickets(char *out)
+{
+    out[0] = 0;
+    if (g_view.tickets > 0) sprintf(out, g_lang ? " · %d reset credit%s" : " · 초기화권 %d장", g_view.tickets, g_view.tickets > 1 ? "s" : "");
+    return out;
+}
+
+static void ticket_icon(float x, float y, float w, float h, DWORD c)
+{
+    const float d = 3, n = 3.2f, cy = y + h / 2;
+    p_GdipResetPath(g_path);
+    p_GdipAddPathArc(g_path, x, y, d, d, 180, 90);
+    p_GdipAddPathArc(g_path, x + w - d, y, d, d, 270, 90);
+    p_GdipAddPathArc(g_path, x + w - n / 2, cy - n / 2, n, n, 270, -180);
+    p_GdipAddPathArc(g_path, x + w - d, y + h - d, d, d, 0, 90);
+    p_GdipAddPathArc(g_path, x, y + h - d, d, d, 90, 90);
+    p_GdipAddPathArc(g_path, x - n / 2, cy - n / 2, n, n, 90, -180);
+    p_GdipClosePathFigure(g_path);
+    p_GdipSetSolidFillColor(g_brush, c);
+    p_GdipFillPath(g_gfx, g_brush, g_path);
+    for (int i = 0; i < 3; i++) fill_rect(x + w * 0.62f, y + 1.2f + i * 2.9f, 1, 1.8f, C_BG);
 }
 
 static float view_elapsed(void)
@@ -359,8 +391,10 @@ static void build_rows(void)
     add_row(ROW_OTHER, 0, 0, 26);
     if (!g_other_open) return;
     if (g_view.chat >= 0.05) add_row(ROW_CHAT, 0, 0, 20);
-    if (g_view.chat >= 0 && g_view.bg >= 0.05) add_row(ROW_BACKGROUND, 0, 0, 20);
-    if (view_unknown() >= 0.05) add_row(ROW_UNKNOWN, 0, 0, 20);
+    if (g_view.chat >= 0 && g_view.dive >= 0.05) add_row(ROW_DIVE, 0, 0, 20);
+    if (g_view.chat >= 0 && g_view.bg - g_view.dive >= 0.05) add_row(ROW_BACKGROUND, 0, 0, 20);
+    if (view_pending() >= 0.05) add_row(ROW_PENDING, 0, 0, 20);
+    if (view_unknown() - view_pending() >= 0.05) add_row(ROW_UNKNOWN, 0, 0, 20);
 }
 
 static void paint_other(float y)
@@ -385,8 +419,10 @@ static void paint_row(const Row *r, float y)
     case ROW_PERSON: paint_person(r->person, y); break;
     case ROW_OTHER: paint_other(y); break;
     case ROW_CHAT: sub_row(y, TR("ChatGPT 대화", "ChatGPT chats"), g_view.chat); break;
-    case ROW_BACKGROUND: sub_row(y, TR("백그라운드", "Background"), g_view.bg); break;
-    case ROW_UNKNOWN: sub_row(y, TR("미분류", "Unassigned"), view_unknown()); break;
+    case ROW_BACKGROUND: sub_row(y, TR("백그라운드", "Background"), g_view.bg - g_view.dive); break;
+    case ROW_DIVE: sub_row(y, TR("스카이다이브", "Skydive"), g_view.dive); break;
+    case ROW_PENDING: sub_row(y, TR("집계 대기", "Not sorted yet"), view_pending()); break;
+    case ROW_UNKNOWN: sub_row(y, TR("미분류", "Unassigned"), view_unknown() - view_pending()); break;
     case ROW_DEVICE:
         sprintf(t, "%s%s", p->dev[r->device].label, _stricmp(p->name, g_name) == 0 && strcmp(p->dev[r->device].label, g_device) == 0 ? TR(" · 이 PC", " · this PC") : "");
         sub_row(y, t, p->dev[r->device].used);
@@ -463,10 +499,20 @@ static float paint_full(float H)
     float bw = text_width(t, f_big);
     draw_text(t, f_big, C_TEXT1, L - 5, y, bw + 12, 46, 0);
     local_text(g_view.cycle_end, when);
-    char count[16];
-    if (view_countdown(count)) sprintf(t, TR("%s · %s 뒤 리셋", "%s · resets in %s"), when, count);
-    else sprintf(t, TR("%s 리셋", "Resets %s"), when);
+    char count[16], tickets[16];
+    int soon = view_countdown(count);
+    sprintf(tickets, "%d", g_view.tickets);
+    float tw = g_view.tickets > 0 ? 23 + text_width(tickets, f_text) : 0;
+    if (soon) sprintf(t, TR("%s · %s 뒤 초기화", "%s · resets in %s"), when, count);
+    else sprintf(t, TR("%s 초기화", "Resets %s"), when);
+    if (soon && tw > 0 && text_width(t, f_text) + tw > R - L - bw) sprintf(t, TR("%s 뒤 초기화", "Resets in %s"), count);
     draw_text(t, f_text, C_TEXT2, L + bw - 2, y + 19, R - L - bw + 4, 18, 0);
+    if (tw > 0)
+    {
+        float x = L + bw + 5 + text_width(t, f_text);
+        ticket_icon(x, y + 23, 14, 10, C_TEXT1);
+        draw_text(tickets, f_text, C_TEXT1, x + 15, y + 19, tw, 18, 0);
+    }
     y += 44;
     if (view_runs_out(when))
     {
@@ -707,11 +753,11 @@ static float paint_tall(float H)
     {
         i64 left = g_view.cycle_end - now_ms();
         if (left >= DAY_MS) sprintf(when, TR("%d일 뒤", "%dd"), (int)(left / DAY_MS));
-        else if (!view_countdown(when)) return center(TR("리셋됨", "Reset"), f_small, C_TEXT3, y, 15) + 9;
+        else if (!view_countdown(when)) return center(TR("초기화됨", "Reset"), f_small, C_TEXT3, y, 15) + 9;
         if (g_lang) y = center("Resets in", f_small, C_TEXT3, y, 15);
         else if (left < DAY_MS) lstrcatA(when, " 뒤");
         y = center(when, f_small, C_TEXT3, y, 15);
-        if (!g_lang) y = center("리셋", f_small, C_TEXT3, y, 15);
+        if (!g_lang) y = center("초기화", f_small, C_TEXT3, y, 15);
     }
     return y + 9;
 }
@@ -736,9 +782,9 @@ static float paint_mini(float H)
     if (shows(SHOW_RESET))
     {
         i64 left = g_view.cycle_end - now_ms();
-        if (left >= DAY_MS) sprintf(t, TR("%d일 뒤 리셋", "Resets in %dd"), (int)(left / DAY_MS));
-        else if (view_countdown(when)) sprintf(t, TR("%s 뒤 리셋", "Resets in %s"), when);
-        else lstrcpyA(t, TR("리셋됨", "Reset"));
+        if (left >= DAY_MS) sprintf(t, TR("%d일 뒤 초기화", "Resets in %dd"), (int)(left / DAY_MS));
+        else if (view_countdown(when)) sprintf(t, TR("%s 뒤 초기화", "Resets in %s"), when);
+        else lstrcpyA(t, TR("초기화됨", "Reset"));
         if (shows(SHOW_TOTAL)) draw_text(t, f_small, C_TEXT3, R - 118, y + 3, 120, 16, 2);
         else draw_text(t, f_small, C_TEXT3, L - 2, y, 120, 16, 0);
     }

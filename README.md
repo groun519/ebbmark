@@ -63,7 +63,7 @@ PC에 Codex 설치 필요. 서명되지 않은 앱이라 "Windows의 PC 보호" 
 
 <details><summary>"기타"</summary>
 
-ChatGPT 대화나 Ebbmark가 없는 PC처럼, 어느 PC에서 썼는지 알 수 없는 사용량.
+ChatGPT 대화나 Ebbmark가 없는 PC처럼, 어느 PC에서 썼는지 알 수 없는 사용량. **집계 대기**는 chatgpt.com이 아직 나누지 않은 최근 사용량.
 </details>
 
 <details><summary>업데이트</summary>

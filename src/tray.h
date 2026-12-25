@@ -142,7 +142,7 @@ static HICON make_icon(void)
 static void update_icon(DWORD msg)
 {
     NOTIFYICONDATAW nd;
-    char t[128] = "Ebbmark", when[32];
+    char t[160] = "Ebbmark", when[32], tickets[40];
     HICON icon = make_icon();
     memset(&nd, 0, sizeof nd);
     nd.cbSize = sizeof nd;
@@ -154,7 +154,7 @@ static void update_icon(DWORD msg)
     if (g_view.at)
     {
         local_text(g_view.cycle_end, when);
-        sprintf(t, TR("Ebbmark\n%.0f%% 남음 · %s 리셋", "Ebbmark\n%.0f%% left · resets %s"), view_remain(), when);
+        sprintf(t, TR("Ebbmark\n%.0f%% 남음 · %s 초기화%s", "Ebbmark\n%.0f%% left · resets %s%s"), view_remain(), when, view_tickets(tickets));
     }
     to_wide(t, nd.szTip, 64);
     if (!Shell_NotifyIconW(msg, &nd) && msg == NIM_MODIFY) Shell_NotifyIconW(NIM_ADD, &nd);
@@ -413,6 +413,7 @@ static void refresh(void)
     if (g_wait_view) return;
     g_wait_view = GetTickCount() | 1;
     update_recheck();
+    signal_event(ASK_SERVER_EVENT);
     if (!ask_refresh()) start_pull();
 }
 
