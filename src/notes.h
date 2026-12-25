@@ -6,7 +6,7 @@ typedef struct { char ver[16]; Str text; } NoteItem;
 
 static NoteItem g_items[NOTE_KEEP];
 static int g_nitems, g_note_kind;
-static float g_note_scroll, g_note_over;
+static float g_note_scroll, g_note_over, g_note_link;
 
 static int note_wanted(const char *ver)
 {
@@ -24,6 +24,34 @@ static void note_add(const char *obj)
     s_free(&ver);
 }
 
+static void pace_load(void)
+{
+    char when[32];
+    Str *s = &g_items[0].text;
+    g_nitems = 1;
+    g_items[0].ver[0] = 0;
+    s_clear(s);
+    int plan = news_live(NEWS_PLAN), guess = news_live(NEWS_GUESS);
+    if (plan || guess)
+    {
+        local_text(g_news.until, when);
+        if (news_untimed()) s_cat(s, TR("초기화 예정 · 시각 미정", "Reset due · time TBA"));
+        else if (plan) s_fmt(s, TR("%s까지 초기화 예정", "Reset due by %s"), when);
+        else s_fmt(s, TR("%s까지 초기화 가능성", "Possible reset by %s"), when);
+        if (guess && g_news.chance >= 0) s_fmt(s, " %d%%", g_news.chance);
+        if (g_news.text[0]) s_fmt(s, g_news.by[0] ? "\n\"%s\"" : "\n%s", g_news.text);
+        local_text(g_news.since, when);
+        if (g_news.by[0]) s_fmt(s, "\n@%s · %s", g_news.by, when);
+        s_cat(s, "\n\n");
+    }
+    s_fmt(s, TR("시간 %.0f%% 지남", "%.0f%% of the time has passed"), view_elapsed() * 100);
+    if (guess_marked()) s_fmt(s, TR("\n추측대로면 %.0f%% 지남", "\n%.0f%% if the forecast is right"), elapsed_to(g_news.until) * 100);
+    if (!plan && !guess) return;
+    local_text(g_view.cycle_end, when);
+    s_fmt(s, TR("\n정기 초기화 %s", "\nRegular reset %s"), when);
+    s_cat(s, TR("\n비공식 정보 · 출처 " NEWS_HOST, "\nUnofficial · data from " NEWS_HOST));
+}
+
 static void notes_load(int kind)
 {
     wchar_t path[PATH_CAP];
@@ -31,6 +59,7 @@ static void notes_load(int kind)
     g_note_kind = kind;
     g_note_scroll = 0;
     g_nitems = 0;
+    if (kind == NOTE_PACE) { pace_load(); return; }
     wpath(path, g_data, L"update.json");
     if (read_file(path, &text) && text.n && text.p[0] == '{')
     {
@@ -60,15 +89,20 @@ static float note_rows(float y, int draw, float *wide)
     {
         if (i) y += 7;
         sprintf(title, i ? "v%s" : TR("v%s 업데이트", "v%s update"), g_items[i].ver);
-        y += note_text(title, (int)strlen(title), f_bold, 9, y, draw, wide) + 2;
+        int listed = g_items[i].ver[0] != 0;
+        if (listed) y += note_text(title, (int)strlen(title), f_bold, 9, y, draw, wide) + 2;
         for (const char *p = g_items[i].text.p; *p;)
         {
             int n = (int)strcspn(p, "\n"), skip = strncmp(p, NOTE_DOT, 3) == 0 ? 3 : 0;
             if (n > skip)
             {
-                note_text("-", 1, f_small, 9, y, draw, wide);
-                y += note_text(p + skip, n - skip, f_small, 17, y, draw, wide) + 1;
+                if (listed) note_text("-", 1, f_small, 9, y, draw, wide);
+                int news = !listed && (news_live(NEWS_PLAN) || news_live(NEWS_GUESS));
+                if (news && draw) p_GdipSetSolidFillColor(g_brush, p == g_items[i].text.p ? news_color() : C_TEXT1);
+                if (news) g_note_link = y;
+                y += note_text(p + skip, n - skip, f_small, listed ? 17 : 9, y, draw, wide) + 1;
             }
+            else y += 5;
             p += n + (p[n] == '\n');
         }
     }
@@ -78,6 +112,7 @@ static float note_rows(float y, int draw, float *wide)
 static float paint_note(float H)
 {
     float wide = 0;
+    g_note_link = 0;
     if (!g_nitems) return 0;
     float total = note_rows(8, 0, &wide) + 7, h = total > NOTE_MAX_H ? NOTE_MAX_H : total;
     g_note_over = total - h;

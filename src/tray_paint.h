@@ -22,10 +22,10 @@
 #define WHO_SHOWN -2
 #define MAX_HITS 64
 
-enum { ACT_NONE, ACT_REFRESH, ACT_PIN, ACT_SAVE, ACT_BACK, ACT_CHIP, ACT_SHOW, ACT_WHO, ACT_FREE, ACT_SHAPE, ACT_LANG, ACT_SETTINGS, ACT_NOTES, ACT_INSTALL, ACT_PERSON, ACT_OTHER, ACT_OPEN, ACT_EXIT, ACT_ADD_ACCOUNT, ACT_GOOGLE, ACT_GOOGLE_LOGIN, ACT_GOOGLE_LOGOUT, ACT_LOGIN, ACT_TAB, ACT_ADD, ACT_DROP, ACT_CODE_COPY, ACT_ASK_GO, ACT_KICK, ACT_LEAVE, ACT_GIVE, ACT_KEEP, ACT_INVITE, ACT_INVITE_MORE, ACT_INVITE_END, ACT_JOIN_MORE, ACT_JOIN_END, ACT_YES, ACT_NO, ACT_BAR };
+enum { ACT_NONE, ACT_REFRESH, ACT_PIN, ACT_SAVE, ACT_BACK, ACT_CHIP, ACT_SHOW, ACT_WHO, ACT_FREE, ACT_SHAPE, ACT_LANG, ACT_SETTINGS, ACT_NOTES, ACT_INSTALL, ACT_PERSON, ACT_OTHER, ACT_OPEN, ACT_EXIT, ACT_ADD_ACCOUNT, ACT_GOOGLE, ACT_GOOGLE_LOGIN, ACT_GOOGLE_LOGOUT, ACT_LOGIN, ACT_TAB, ACT_ADD, ACT_DROP, ACT_CODE_COPY, ACT_ASK_GO, ACT_KICK, ACT_LEAVE, ACT_GIVE, ACT_KEEP, ACT_INVITE, ACT_INVITE_MORE, ACT_INVITE_END, ACT_JOIN_MORE, ACT_JOIN_END, ACT_YES, ACT_NO, ACT_BAR, ACT_NEWS, ACT_NEWS_ON, ACT_PACE };
 enum { SHOW_TOTAL = 1, SHOW_RESET = 2, SHOW_BAR = 4, SHOW_ME = 8, SHOW_OTHERS = 16, SHOW_RUNOUT = 32, SHOW_MINE = 64 };
 enum { WHO_HIDE, WHO_DOT, WHO_BAR };
-enum { NOTE_UPDATE, NOTE_FRESH, NOTE_VERSION };
+enum { NOTE_UPDATE, NOTE_FRESH, NOTE_VERSION, NOTE_PACE };
 enum { UPD_IDLE, UPD_INSTALLING, UPD_FAILED };
 
 typedef struct { float x, y, w, h; int act, arg; } Hit;
@@ -53,6 +53,8 @@ static HANDLE g_adder;
 static const char *g_add_error;
 static int g_have_codex;
 static void *f_big, *f_name, *f_bold, *f_text, *f_small, *f_icon, *f_chev, *f_num, *f_num3, *g_dash, *g_line_pen;
+
+#include "news.h"
 
 static int view_load(void)
 {
@@ -129,7 +131,7 @@ static void local_text(i64 ms, char *out)
 
 static int view_countdown(char *out)
 {
-    i64 left = (g_view.cycle_end - now_ms()) / 1000;
+    i64 left = (view_end() - now_ms()) / 1000;
     if (!g_view.at || left < 0 || left >= DAY_MS / 1000) return 0;
     if (out) sprintf(out, "%02d:%02d:%02d", (int)(left / 3600), (int)(left / 60 % 60), (int)(left % 60));
     return 1;
@@ -146,7 +148,7 @@ static int view_runs_out(char *when)
     i64 now = now_ms(), el = now - (g_view.cycle_end - g_view.window);
     if (g_view.weekly < 1 || g_view.weekly >= 100 || el <= 6 * HOUR_MS || now >= g_view.cycle_end) return 0;
     double left = (100.0 - g_view.weekly) / g_view.weekly * (double)el;
-    if ((double)now + left >= (double)g_view.cycle_end) return 0;
+    if ((double)now + left >= (double)view_end()) return 0;
     local_text(now + (i64)left, when);
     return 1;
 }
@@ -188,11 +190,7 @@ static void ticket_icon(float x, float y, float w, float h, DWORD c)
     for (int i = 0; i < 3; i++) fill_rect(x + w * 0.62f, y + 1.2f + i * 2.9f, 1, 1.8f, C_BG);
 }
 
-static float view_elapsed(void)
-{
-    if (g_view.window <= 0) return 0;
-    return clamp01((double)(now_ms() - (g_view.cycle_end - g_view.window)) / (double)g_view.window);
-}
+static float view_elapsed(void) { return elapsed_to(view_end()); }
 
 static int just_updated(void) { return !ver_ok(g_seen) || ver_num(g_seen) < ver_num(VERSION); }
 static int has_update(void) { return ver_ok(g_view.ver) && ver_num(g_view.ver) > ver_num(VERSION); }
@@ -219,10 +217,16 @@ static void add_hit(float x, float y, float w, float h, int act, int arg)
     if (g_nhits < MAX_HITS) g_hits[g_nhits++] = t;
 }
 
+static void mark_at(float px, float y, float h, float over, DWORD c)
+{
+    p_GdipSetPenColor(g_dash, c);
+    p_GdipDrawLine(g_gfx, g_dash, px, y - over, px, y + h + over);
+}
+
 static void time_mark(float x, float w, float y, float h, float over)
 {
-    float px = x + w * view_elapsed();
-    p_GdipDrawLine(g_gfx, g_dash, px, y - over, px, y + h + over);
+    if (guess_marked()) mark_at(x + w * elapsed_to(g_news.until), y, h, over, C_GUESS);
+    mark_at(x + w * view_elapsed(), y, h, over, planned_end() ? C_NEW : C_TEXT1);
 }
 
 static void panel(float w, float h)
@@ -488,6 +492,27 @@ static float paint_register(float y)
     return y + 26;
 }
 
+static void news_icon(float x, float y, float w, float h)
+{
+    draw_text(ICON_INFO, f_icon, news_color(), x + w, y + 3, 22, 20, 1);
+    add_hit(x, y, w + 22, h, ACT_NEWS, NOTE_PACE);
+}
+
+static void paint_news(float x, float y)
+{
+    char t[96], when[32];
+    if (news_live(NEWS_PLAN)) lstrcpyA(t, TR("초기화 예정 · 시각 미정", "Reset due · time TBA"));
+    else if (news_live(NEWS_GUESS))
+    {
+        local_text(g_news.until, when);
+        if (g_news.chance >= 0) sprintf(t, "%s · %d%%", when, g_news.chance);
+        else sprintf(t, TR("%s 초기화 가능성", "Possible reset %s"), when);
+    }
+    else return;
+    draw_text(t, f_small, news_color(), x, y, 230, 16, 0);
+    news_icon(x, y - 2, text_width(t, f_small), 19);
+}
+
 static float paint_full(float H)
 {
     char t[256], when[32];
@@ -506,18 +531,21 @@ static float paint_full(float H)
     sprintf(t, "%.0f%%", view_remain());
     float bw = text_width(t, f_big);
     draw_text(t, f_big, C_TEXT1, L - 5, y, bw + 12, 46, 0);
-    local_text(g_view.cycle_end, when);
+    local_text(view_end(), when);
     char count[16], tickets[16];
     int soon = view_countdown(count);
     sprintf(tickets, "%d", g_view.tickets);
-    float tw = g_view.tickets > 0 ? 23 + text_width(tickets, f_text) : 0;
+    int planned = planned_end() != 0;
+    float tw = g_view.tickets > 0 ? 23 + text_width(tickets, f_text) : 0, iw = planned ? 20 : 0;
     if (soon) sprintf(t, TR("%s · %s 뒤 초기화", "%s · resets in %s"), when, count);
     else sprintf(t, TR("%s 초기화", "Resets %s"), when);
-    if (soon && tw > 0 && text_width(t, f_text) + tw > R - L - bw) sprintf(t, TR("%s 뒤 초기화", "Resets in %s"), count);
-    draw_text(t, f_text, C_TEXT2, L + bw - 2, y + 19, R - L - bw + 4, 18, 0);
+    if (soon && tw + iw > 0 && text_width(t, f_text) + tw + iw > R - L - bw) sprintf(t, TR("%s 뒤 초기화", "Resets in %s"), count);
+    draw_text(t, f_text, planned ? C_NEW : C_TEXT2, L + bw - 2, y + 19, R - L - bw + 4, 18, 0);
+    if (planned) news_icon(L + bw - 2, y + 17, text_width(t, f_text), 21);
+    else paint_news(L + bw - 2, y + 4);
     if (tw > 0)
     {
-        float x = L + bw + 5 + text_width(t, f_text);
+        float x = L + bw + 5 + iw + text_width(t, f_text);
         ticket_icon(x, y + 23, 14, 10, C_TEXT1);
         draw_text(tickets, f_text, C_TEXT1, x + 15, y + 19, tw, 18, 0);
     }
@@ -533,20 +561,16 @@ static float paint_full(float H)
     double unk = view_unknown();
     stack_bar(g_view.pp, g_view.np, g_view.chat, g_view.bg, unk, L, y, W, 26, 6);
     time_mark(L, W, y, 26, 4);
+    add_hit(L, y - 4, W, 34, ACT_PACE, NOTE_PACE);
     y += 32;
     int any_est = 0;
     for (int i = 0; i < g_view.np; i++) any_est |= g_view.pp[i].est >= 0.05;
-    float right = any_est ? R - 46 : R, tx = L + W * view_elapsed() - 35;
-    if (tx > right - 70) tx = right - 70;
-    if (tx < L) tx = L;
-    sprintf(t, TR("시간 %.0f%%", "Time %.0f%%"), view_elapsed() * 100);
-    draw_text(t, f_small, C_TEXT3, tx, y, 70, 16, tx <= L ? 0 : tx >= right - 70 ? 2 : 1);
     if (any_est)
     {
         hatch(R - 38, y + 4, 9, 9, C_TEXT3);
         draw_text(TR("추정", "est."), f_small, C_TEXT3, R - 30, y, 32, 16, 2);
     }
-    y += 24;
+    y += any_est ? 24 : 6;
     float below = 8;
     y = paint_list(y, g_room - y - below);
     return y + 8;
@@ -681,7 +705,7 @@ static float tall_width(void)
 
 static float center(const char *t, void *font, DWORD c, float y, float h)
 {
-    draw_text(t, font, c, 4, y, g_paint_w - 8, h + 2, 1);
+    draw_text(t, font, c, 0, y, g_paint_w, h + 2, 1);
     return y + h;
 }
 
@@ -742,15 +766,21 @@ static float paint_tall(float H)
         y = center(TR("소진 예상", "Runs out"), f_small, C_WARN, y, 15);
         y = center(when, f_small, C_WARN, y, 18);
     }
-    if (shows(SHOW_RESET))
+    if (shows(SHOW_RESET) && news_untimed())
     {
-        i64 left = g_view.cycle_end - now_ms();
+        y = center(TR("초기화 예정", "Reset due"), f_small, C_NEW, y, 15);
+        y = center(TR("시각 미정", "time TBA"), f_small, C_NEW, y, 15);
+    }
+    else if (shows(SHOW_RESET))
+    {
+        i64 left = view_end() - now_ms();
+        DWORD c = planned_end() ? C_NEW : C_TEXT3;
         if (left >= DAY_MS) sprintf(when, TR("%d일 뒤", "%dd"), (int)(left / DAY_MS));
         else if (!view_countdown(when)) return center(TR("초기화됨", "Reset"), f_small, C_TEXT3, y, 15) + 9;
-        if (g_lang) y = center("Resets in", f_small, C_TEXT3, y, 15);
+        if (g_lang) y = center("Resets in", f_small, c, y, 15);
         else if (left < DAY_MS) lstrcatA(when, " 뒤");
-        y = center(when, f_small, C_TEXT3, y, 15);
-        if (!g_lang) y = center("초기화", f_small, C_TEXT3, y, 15);
+        y = center(when, f_small, c, y, 15);
+        if (!g_lang) y = center("초기화", f_small, c, y, 15);
     }
     return y + 9;
 }
@@ -774,12 +804,14 @@ static float paint_mini(float H)
     }
     if (shows(SHOW_RESET))
     {
-        i64 left = g_view.cycle_end - now_ms();
+        i64 left = view_end() - now_ms();
         if (left >= DAY_MS) sprintf(t, TR("%d일 뒤 초기화", "Resets in %dd"), (int)(left / DAY_MS));
         else if (view_countdown(when)) sprintf(t, TR("%s 뒤 초기화", "Resets in %s"), when);
         else lstrcpyA(t, TR("초기화됨", "Reset"));
-        if (shows(SHOW_TOTAL)) draw_text(t, f_small, C_TEXT3, R - 118, y + 3, 120, 16, 2);
-        else draw_text(t, f_small, C_TEXT3, L - 2, y, 120, 16, 0);
+        int planned = news_live(NEWS_PLAN);
+        if (news_untimed()) lstrcpyA(t, TR("초기화 예정 · 시각 미정", "Reset due · time TBA"));
+        if (shows(SHOW_TOTAL)) draw_text(t, f_small, planned ? C_NEW : C_TEXT3, R - 148, y + 3, 150, 16, 2);
+        else draw_text(t, f_small, planned ? C_NEW : C_TEXT3, L - 2, y, 150, 16, 0);
     }
     if (shows(SHOW_TOTAL)) y += 23;
     else if (shows(SHOW_RESET)) y += 18;

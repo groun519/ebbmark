@@ -1,6 +1,6 @@
 # 개인정보 처리방침
 
-[English](#english) · 시행일: 2026-12-24 · 1.8.2 버전 기준
+[English](#english) · 시행일: 2026-12-26 · 1.8.5 버전 기준
 
 Ebbmark는 내 PC에서만 돌아가는 앱. 개발자가 운영하는 서버가 없고, 개발자는 어떤 정보도 받거나 볼 수 없음. 광고와 이용 통계 수집 없음.
 
@@ -18,6 +18,7 @@ Ebbmark는 내 PC에서만 돌아가는 앱. 개발자가 운영하는 서버가
 | 내 구글 드라이브 | 별명, 기기 이름, 이 PC를 구분하는 값(Windows 기기 번호의 일부), 사용량과 배정량, 최근 90일의 하루 사용량, 주간 한도의 시작과 끝, 앱 버전, 갱신 시각, 파티원 별명 | 구글에 연결했을 때만 |
 | ntfy.sh | 암호화한 연결 신호(별명과 파일 번호 등) | 초대 코드를 만들거나 받은 코드로 들어갈 때만 |
 | github.com | 앱 버전 | 새 버전을 확인하거나 업데이트할 때 |
+| codex-resets.com | 앱 버전 | 설정에서 초기화 소식 반영을 켰을 때만, 1시간마다 |
 
 접속하는 서비스에는 IP 주소도 전달됨.
 
@@ -52,7 +53,7 @@ Ebbmark는 내 PC에서만 돌아가는 앱. 개발자가 운영하는 서버가
 
 # Privacy Policy
 
-Effective date: 2026-12-24 · Applies to version 1.8.2
+Effective date: 2026-12-26 · Applies to version 1.8.5
 
 Ebbmark runs only on your own PC. The developer operates no server and cannot receive or see any of your data. There are no ads and no analytics.
 
@@ -70,6 +71,7 @@ Ebbmark runs only on your own PC. The developer operates no server and cannot re
 | Your Google Drive | Nickname, device name, a value that identifies this PC (part of the Windows machine ID), usage and share, daily usage for the last 90 days, start and end of the weekly limit, app version, update time, nicknames of party members | Only if you connect Google |
 | ntfy.sh | Encrypted connection messages (nickname, file IDs and similar) | Only when you make an invite code or join with one |
 | github.com | App version | When checking for or installing an update |
+| codex-resets.com | App version | Only if you turn on reset news, about once an hour |
 
 Every service you connect to also sees your IP address.
 

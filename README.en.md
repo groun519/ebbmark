@@ -21,6 +21,7 @@ A tiny Windows app that keeps your remaining weekly Codex usage in the corner of
 - **Party** · If several people use one account, bring them together with an invite code and see who used how much.
 - **Several accounts** · Add more than one Codex account and switch between them.
 - **Check your pace** · The dashed line marks how much of the week has passed. If the bar is past it, you are using it up quickly.
+- **Reset news** (experimental) · Turn it on in settings to see when a reset is coming earlier than usual: green if announced, light green if only a forecast. Click ⓘ to open the original post. Unofficial data from [codex-resets.com](https://codex-resets.com).
 
 ## Install
 
@@ -50,6 +51,7 @@ Ebbmark shows the weekly limit only. Plans that also have a separate 5-hour limi
 - Your Codex login is sent **only to chatgpt.com**, to ask for your usage.
 - Only if you connect Google, your usage is encrypted and saved in **your own Google Drive**. Only your party can open it. Ebbmark cannot see your other files.
 - While you connect with an invite code, encrypted messages pass through the public relay [ntfy.sh](https://ntfy.sh).
+- Only if you turn on reset news, Ebbmark gets reset news from **codex-resets.com**. It sends no usage or account data there.
 - There is no developer server, and nothing is sent to the developer.
 
 See the [privacy policy](PRIVACY.md#english) for details.

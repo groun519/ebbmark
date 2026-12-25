@@ -127,13 +127,13 @@ static void notes_show(HWND owner, int kind)
     measure(paint_note, &w, &h);
     g_note_at.x = owner == g_set ? (r.left + r.right - w) / 2 : r.left + (int)(14 * g_scale);
     g_note_at.y = owner == g_set ? r.bottom - (int)(32 * g_scale) - h : r.top - h - (int)(6 * g_scale);
-    if (g_note_at.y < wa.top) g_note_at.y = r.top + (int)(40 * g_scale);
+    if (g_note_at.y < wa.top) g_note_at.y = r.top + (int)((kind == NOTE_PACE ? 128 : 40) * g_scale);
     present(g_note, paint_note);
     SetWindowPos(g_note, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
     SetTimer(g_tray, NOTE_TIMER, 100, NULL);
 }
 
-static int shows_notes(const Hit *h) { return h && (h->act == ACT_NOTES || h->act == ACT_INSTALL); }
+static int shows_notes(const Hit *h) { return h && (h->act == ACT_NOTES || h->act == ACT_INSTALL || h->arg == NOTE_PACE) && (h->arg != NOTE_PACE || h->act == ACT_PACE || h->act == ACT_NEWS); }
 
 static void notes_step(void)
 {
@@ -154,6 +154,8 @@ static void notes_scroll(int delta)
     g_note_scroll -= delta / 4.0f;
     present(g_note, paint_note);
 }
+
+static int on_link(int y) { return g_note_link > 0 && y >= g_note_link * g_scale; }
 
 static HICON make_icon(void)
 {
@@ -193,7 +195,9 @@ static void update_icon(DWORD msg)
     if (g_view.at)
     {
         local_text(g_view.cycle_end, when);
-        sprintf(t, TR("Ebbmark\n%.0f%% 남음 · %s 초기화%s", "Ebbmark\n%.0f%% left · resets %s%s"), view_remain(), when, view_tickets(tickets));
+        if (planned_end()) local_text(planned_end(), when);
+        const char *tip = planned_end() ? TR("Ebbmark\n%.0f%% 남음 · %s까지 초기화 예정%s", "Ebbmark\n%.0f%% left · reset by %s%s") : TR("Ebbmark\n%.0f%% 남음 · %s 초기화%s", "Ebbmark\n%.0f%% left · resets %s%s");
+        sprintf(t, tip, view_remain(), when, view_tickets(tickets));
     }
     to_wide(t, nd.szTip, 64);
     if (!Shell_NotifyIconW(msg, &nd) && msg == NIM_MODIFY) Shell_NotifyIconW(NIM_ADD, &nd);
@@ -217,6 +221,7 @@ static void ui_load(void)
         int n = split(line, f, 3);
         if (n == 3 && strcmp(f[0], "who") == 0) who_add(f[2], atoi(f[1]));
         else if (n == 2 && strcmp(f[0], "seen") == 0) lstrcpynA(g_seen, f[1], sizeof g_seen);
+        else if (n == 2 && strcmp(f[0], "news") == 0) g_news_on = atoi(f[1]) == 1;
     }
     s_free(&s);
     g_vertical = tall_at(g_spot_x, g_spot_y);
@@ -236,6 +241,7 @@ static void ui_save(void)
         s_cat(&s, "\n");
     }
     if (g_seen[0]) s_fmt(&s, "seen\t%s\n", g_seen);
+    if (g_news_on) s_cat(&s, "news\t1\n");
     write_atomic(L"ui.tsv", s.p, s.n);
     s_free(&s);
 }
@@ -463,8 +469,41 @@ static void refresh(void)
     if (g_wait_view) return;
     g_wait_view = GetTickCount() | 1;
     update_recheck();
+    g_news_ask = 1;
     signal_event(ASK_SERVER_EVENT);
     if (!ask_refresh()) start_pull();
+}
+
+static int news_due(void)
+{
+    i64 age = now_ms() - g_news.at;
+    if (age >= 0 && age <= NEWS_FRESH_MS) g_news_ask = 0;
+    if (!g_news_on || g_news_child || (age >= 0 && age <= NEWS_CHECK_MS && !g_news_ask)) return 0;
+    return !g_news_tried || (GetTickCount() | 1) - g_news_tried > (g_news_ask ? 60000 : 600000);
+}
+
+static void news_tick(void)
+{
+    static i64 planned;
+    i64 was = planned;
+    if (g_news_child && WaitForSingleObject(g_news_child, 0) == WAIT_OBJECT_0)
+    {
+        CloseHandle(g_news_child);
+        g_news_child = NULL;
+        news_load();
+        redraw();
+    }
+    planned = planned_end();
+    if (was != planned) update_icon(NIM_MODIFY);
+    if (was && g_news_on && !planned && g_news.until == was && now_ms() >= was)
+    {
+        signal_event(ASK_SERVER_EVENT);
+        ask_refresh();
+    }
+    if (!news_due()) return;
+    g_news_ask = 0;
+    g_news_tried = GetTickCount() | 1;
+    g_news_child = spawn(L"--news", NORMAL_PRIORITY_CLASS | CREATE_NO_WINDOW);
 }
 
 static void set_shape(int shape)
@@ -675,6 +714,21 @@ static void do_action(int act, int arg)
     case ACT_OTHER: g_other_open = !g_other_open; break;
     case ACT_PERSON: if (arg < g_view.np) toggle_person(g_view.pp[arg].name); break;
     case ACT_PIN: g_folded = 0; end_fold(0); g_pinned = !g_pinned; ui_save(); if (g_pinned) g_open = 0; show_windows(); return;
+    case ACT_NEWS:
+    {
+        wchar_t post[128];
+        int direct = arg == NOTE_PACE && post_ok(g_news.url) && to_wide(g_news.url, post, 128);
+        ShellExecuteW(NULL, L"open", direct ? post : TR(NEWS_URL, NEWS_URL_EN), NULL, NULL, SW_SHOWNORMAL);
+        return;
+    }
+    case ACT_NEWS_ON:
+        g_news_on = !g_news_on;
+        g_news_tried = 0;
+        ui_save();
+        news_tick();
+        InvalidateRect(g_set, NULL, FALSE);
+        break;
+    case ACT_PACE: return;
     case ACT_NOTES:
     {
         wchar_t url[128];
@@ -1010,6 +1064,7 @@ static void tick(void)
     if (view_load()) { update_icon(NIM_MODIFY); settings_fit(); }
     i64 age = now_ms() - g_view.at;
     if (!g_child && (age < 0 || age > gap) && (!g_child_at || now - g_child_at > gap)) start_pull();
+    news_tick();
     set_pace();
     redraw_if_changed();
     if (!g_open && now - g_trimmed_at > 10000) { g_trimmed_at = now; trim_memory(); }
@@ -1074,6 +1129,15 @@ static LRESULT CALLBACK tray_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
     {
         if (msg == WM_MOUSEACTIVATE) return MA_NOACTIVATE;
         if (msg == WM_MOUSEWHEEL) { notes_scroll((short)HIWORD(wp)); return 0; }
+        if (msg == WM_LBUTTONUP && on_link((short)HIWORD(lp))) { do_action(ACT_NEWS, 0); return 0; }
+        if (msg == WM_SETCURSOR)
+        {
+            POINT p;
+            GetCursorPos(&p);
+            ScreenToClient(w, &p);
+            SetCursor(LoadCursorW(NULL, (LPCWSTR)(on_link(p.y) ? IDC_HAND : IDC_ARROW)));
+            return TRUE;
+        }
     }
     if (w == g_tab)
     {
@@ -1094,7 +1158,7 @@ static LRESULT CALLBACK tray_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
         if (msg == WM_MOUSEMOVE && w == g_full)
         {
             const Hit *h = hit_at((short)LOWORD(lp), (short)HIWORD(lp));
-            if (shows_notes(h)) notes_show(w, h->act == ACT_NOTES ? h->arg : NOTE_UPDATE);
+            if (shows_notes(h)) notes_show(w, h->act == ACT_INSTALL ? NOTE_UPDATE : h->arg);
             return 0;
         }
         if (msg == WM_MOUSEWHEEL) { scroll(w, (short)HIWORD(wp)); return 0; }
@@ -1113,7 +1177,7 @@ static LRESULT CALLBACK tray_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
             GetCursorPos(&p);
             ScreenToClient(w, &p);
             const Hit *h = hit_at(p.x, p.y);
-            SetCursor(LoadCursorW(NULL, (LPCWSTR)(h && h->act != ACT_NONE ? IDC_HAND : IDC_ARROW)));
+            SetCursor(LoadCursorW(NULL, (LPCWSTR)(h && h->act != ACT_NONE && h->act != ACT_PACE ? IDC_HAND : IDC_ARROW)));
             return TRUE;
         }
     }
@@ -1185,6 +1249,7 @@ static int tray_main(HINSTANCE inst)
     if (!g_tray || !g_full || !g_mini || !g_ghost || !g_tab || !g_note) return 1;
     if (installed()) register_app();
     ui_load();
+    news_load();
     view_load();
     update_icon(NIM_ADD);
     show_windows();

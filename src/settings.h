@@ -6,9 +6,10 @@
 #define Y_SHAPE (Y_WHO + 4 + 26 * who_rows())
 #define Y_FREE (Y_SHAPE + 30)
 #define Y_LANG (Y_SHAPE + 68)
-#define Y_SAVE (Y_SHAPE + 104)
-#define Y_VER (Y_SHAPE + 142)
-#define SET_H (Y_SHAPE + 168)
+#define Y_NEWS (Y_SHAPE + 98)
+#define Y_SAVE (Y_SHAPE + 134)
+#define Y_VER (Y_SHAPE + 172)
+#define SET_H (Y_SHAPE + 198)
 #define SEG_W 74
 #define WHO_W 52
 #define Y_NAME 66
@@ -27,7 +28,7 @@ static void *f_check;
 
 static int who_rows(void)
 {
-    int fit = (int)((g_room - 552) / 26);
+    int fit = (int)((g_room - 582) / 26);
     if (fit > 6) fit = 6;
     if (fit < 1) fit = 1;
     return g_view.np < fit ? g_view.np : fit;
@@ -169,6 +170,11 @@ static void paint_settings(void)
     paint_choice(Y_LANG, TR("언어", "Language"), langs, 2, g_lang, ACT_LANG);
     paint_check(L, Y_FREE, TR("자유롭게 놓기", "Place freely"), g_free, ACT_FREE, 0);
     draw_text(g_free ? TR("놓은 자리에 고정", "Stays where you drop it") : TR("가까운 가장자리에 붙음", "Snaps to the nearest edge"), f_small, C_TEXT3, FULL_W - 216, Y_FREE + 1, 202, 16, 2);
+    const char *from = TR("실험적 · 출처 " NEWS_HOST, "Experimental · " NEWS_HOST);
+    float fw = text_width(from, f_small);
+    paint_check(L, Y_NEWS, TR("초기화 소식 반영", "Reset news"), g_news_on, ACT_NEWS_ON, 0);
+    draw_text(from, f_small, C_TEXT3, FULL_W - 216, Y_NEWS + 1, 202, 16, 2);
+    add_hit(FULL_W - 16 - fw, Y_NEWS - 2, fw + 2, 23, ACT_NEWS, 0);
     int dirty = settings_dirty();
     fill_round(L, Y_SAVE, W, FIELD_H, 6, dirty ? C_GREEN : C_FIELD);
     draw_text(TR("저장", "Save"), f_name, dirty ? C_TEXT1 : C_MUTED, L, Y_SAVE + 5, W, 22, 1);

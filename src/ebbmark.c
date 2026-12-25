@@ -1622,12 +1622,14 @@ static int net_init(void)
     return g_conn != NULL;
 }
 
+static int g_http_tries = 4;
+
 static int http_on(HINTERNET conn, const char *method, const char *path, const char *headers, const char *body, size_t blen, Str *out)
 {
     Str tmp = {0};
     Str *o = out ? out : &tmp;
     DWORD status = 0;
-    for (int attempt = 0; attempt < 4; attempt++)
+    for (int attempt = 0; attempt < g_http_tries; attempt++)
     {
         HINTERNET req = pOpenRequest(conn, method, path, NULL, NULL, NULL,
                                      INTERNET_FLAG_SECURE | INTERNET_FLAG_RELOAD | INTERNET_FLAG_NO_CACHE_WRITE | INTERNET_FLAG_NO_COOKIES | INTERNET_FLAG_NO_UI | INTERNET_FLAG_KEEP_CONNECTION, 0);
@@ -1641,7 +1643,7 @@ static int http_on(HINTERNET conn, const char *method, const char *path, const c
         DWORD got;
         while (ok && pRead(req, g_buf, sizeof g_buf, &got) && got > 0) s_add(o, g_buf, got);
         pClose(req);
-        if (status != 429) break;
+        if (status != 429 || attempt + 1 == g_http_tries) break;
         double wait = j_get_num(o->p, "retry_after");
         Sleep((DWORD)((wait > 0 && wait < 30 ? wait : 2.0) * 1000) + 250);
     }
@@ -2815,6 +2817,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmd, int show)
     if (strstr(cmd, "--share ")) return share_main(cmd);
     if (strstr(cmd, "--pull")) return pull_main();
     if (strstr(cmd, "--update")) return update_main();
+    if (strstr(cmd, "--news")) return news_main();
     if (strstr(cmd, "--codex-login")) return codex_login_main();
     if (strstr(cmd, "--uninstall")) return uninstall_main();
     if (strstr(cmd, "--remove")) return remove_main();
