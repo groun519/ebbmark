@@ -18,23 +18,38 @@ A tiny Windows app that keeps your remaining weekly Codex usage in the corner of
 - **Pin it** · Keep a small window at the edge of the screen, horizontal or vertical, showing only what you choose.
 - **Fold it away** · Leave just a handle at the screen edge. Click the handle to bring the window back.
 - **Split by PC** · See how much your home PC, laptop and office PC each used.
+- **Party** · If several people use one account, bring them together with an invite code and see who used how much.
+- **Several accounts** · Add more than one Codex account and switch between them.
 - **Check your pace** · The dashed line marks how much of the week has passed. If the bar is past it, you are using it up quickly.
 
 ## Install
 
-1. Download `Ebbmark-v….zip` from the [latest release](https://github.com/groun519/ebbmark/releases/latest) and extract it.
-2. Double-click `Install.bat`.
-3. Choose your Codex account in the window that opens. **With a single PC, you are done.**
-4. With several PCs, install it on each one, then press the **Google button** at the top right of the full window and use the same Google account as Codex to combine their usage.
+1. Download `Ebbmark.exe` from the [latest release](https://github.com/groun519/ebbmark/releases/latest).
+2. Double-click it. It installs itself and opens its window. You can delete the downloaded file.
+3. Choose your Codex account. **If you use a single PC on your own, you are done.**
 
-You need to be signed in to Codex on that PC. The app is not code-signed, so Windows may show "Windows protected your PC". Press **More info → Run anyway**.
+### Several PCs of your own
+
+In Settings, click the **Google logo** at the top right and press **Sign in** at the bottom. Sign in to the same Google account on each PC and their usage is combined automatically.
+
+### Party with friends
+
+Both PCs must be signed in to the same Codex account.
+
+1. **Inviting**: on the Google logo screen, press **Make invite code**, click the code to copy it, and send it. It works for 30 minutes and can be extended.
+2. **Joining**: press **Add account**, paste the code into **Got a code?** and press **Join**. If Google is not connected yet, its sign-in opens first.
+
+A crown marks the leader. The leader can remove friends or hand the crown to someone else. If the leader leaves, the party is closed.
+
+Codex must be installed on the PC. The app is not code-signed, so Windows may show "Windows protected your PC". Press **More info → Run anyway**.
 
 Ebbmark shows the weekly limit only. Plans that also have a separate 5-hour limit are not supported, and their numbers may be wrong.
 
 ## Where does my data go?
 
 - Your Codex login is sent **only to chatgpt.com**, to ask for your usage.
-- Only if you connect Google, your usage and names are saved in an **app-only folder of your own Google Drive**. Ebbmark cannot see your other files.
+- Only if you connect Google, your usage is encrypted and saved in **your own Google Drive**. Only your party can open it. Ebbmark cannot see your other files.
+- While you connect with an invite code, encrypted messages pass through the public relay [ntfy.sh](https://ntfy.sh).
 - There is no developer server, and nothing is sent to the developer.
 
 See the [privacy policy](PRIVACY.md#english) for details.
@@ -58,7 +73,7 @@ A green dot appears next to the percentage when a new version is out. Press **Up
 
 <details><summary>My account does not show up</summary>
 
-Check that you are signed in to Codex on that PC. If you set Codex to keep its login in Windows Credential Manager instead of a file, Ebbmark cannot find it.
+In Settings, click the **Google logo** at the top right, press **Add account** and sign in. Your usual Codex sign-in stays as it is. If you set Codex to keep its login in Windows Credential Manager instead of a file, Ebbmark cannot find it by itself.
 </details>
 
 <details><summary>How do I uninstall it?</summary>
@@ -68,4 +83,4 @@ Find Ebbmark in Windows **Settings → Apps** and uninstall it. If you connected
 
 ---
 
-<sub>Unofficial app, not affiliated with OpenAI. The numbers may stop working if Codex or chatgpt.com changes. Please report problems in [Issues](https://github.com/groun519/ebbmark/issues). · [MIT License](LICENSE)</sub>
+<sub>Unofficial app, not affiliated with OpenAI. The numbers may stop working if Codex or chatgpt.com changes. Please report problems in [Issues](https://github.com/groun519/ebbmark/issues). · [MIT License](LICENSE) · [Third-party notices](NOTICE.md)</sub>
