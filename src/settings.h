@@ -401,6 +401,7 @@ static int settings_save(void)
     lstrcpyA(old_name, g_name);
     lstrcpyA(old_device, g_device);
     load_config();
+    if (strcmp(old_name, g_name) != 0) tint_rename(old_name, g_name);
     if (strcmp(old_name, g_name) != 0 || strcmp(old_device, g_device) != 0 || old_alloc != g_alloc) g_wait_view = GetTickCount() | 1;
     return 1;
 }

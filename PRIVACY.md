@@ -1,6 +1,6 @@
 # 개인정보 처리방침
 
-[English](#english) · 시행일: 2026-12-26 · 1.9.1 버전 기준
+[English](#english) · 시행일: 2026-12-26 · 1.9.2 버전 기준
 
 Ebbmark는 내 PC에서만 돌아가는 앱. 개발자가 운영하는 서버가 없고, 개발자는 어떤 정보도 받거나 볼 수 없음. 광고와 이용 통계 수집 없음.
 
@@ -15,7 +15,7 @@ Ebbmark는 내 PC에서만 돌아가는 앱. 개발자가 운영하는 서버가
 | 어디로 | 무엇을 | 언제 |
 |---|---|---|
 | chatgpt.com | Codex 로그인, 이 PC에서 쓴 Codex 스레드 번호와 만든 시각 | 사용량을 확인할 때 |
-| 내 구글 드라이브 | 별명, 기기 이름, 이 PC를 구분하는 값(Windows 기기 번호의 일부), 사용량과 배정량, 최근 90일의 하루 사용량, 최근 48시간의 시간별 사용량, 주간 한도의 시작과 끝, 5시간 한도와 그동안의 사용량, 앱 버전, 갱신 시각, 파티원 별명 | 구글에 연결했을 때만 |
+| 내 구글 드라이브 | 별명, 기기 이름, 이 PC를 구분하는 값(Windows 기기 번호의 일부), 사용량과 배정량, 최근 90일의 하루 사용량, 최근 48시간의 시간별 사용량, 주간 한도의 시작과 끝, 5시간 한도와 그동안의 사용량, 앱 버전, 갱신 시각, 파티원 별명과 색 | 구글에 연결했을 때만 |
 | ntfy.sh | 암호화한 연결 신호(별명과 파일 번호 등) | 초대 코드를 만들거나 받은 코드로 들어갈 때만 |
 | github.com | 앱 버전 | 새 버전을 확인하거나 업데이트할 때 |
 | codex-resets.com | 앱 버전 | 설정에서 초기화 소식 반영을 켰을 때만, 1시간마다 |
@@ -27,7 +27,7 @@ Ebbmark는 내 PC에서만 돌아가는 앱. 개발자가 운영하는 서버가
 - 요청하는 권한은 `drive.file` 하나. 이 앱이 만든 파일만 읽고 쓸 수 있고, 다른 드라이브 파일은 볼 수 없음.
 - 사용량은 내 드라이브의 `Ebbmark …` 파일에 암호화해서 저장. 암호를 푸는 열쇠는 내 드라이브의 비공개 파일에 보관.
 - 파티에 연결되면 사용량 파일과 명단 파일을 링크로 읽을 수 있게 바꿈. 링크를 알아도 내용은 암호화되어 있고, 파티원의 앱만 풀 수 있음.
-- **파티원끼리 볼 수 있는 것: 별명, 기기 이름, 사용량과 배정량, 최근 90일의 하루 사용량, 최근 48시간의 시간별 사용량, 이번 5시간의 사용량.** 구글 이메일은 파티원에게 보내지 않음.
+- **파티원끼리 볼 수 있는 것: 별명, 기기 이름, 사용량과 배정량, 최근 90일의 하루 사용량, 최근 48시간의 시간별 사용량, 이번 5시간의 사용량, 고른 색.** 구글 이메일은 파티원에게 보내지 않음.
 - 파티원을 내보내거나 누군가 나가면 열쇠를 바꿈. 이미 본 내용까지 되돌릴 수는 없음.
 - 초대 코드는 30분 동안 유효하고 연장할 수 있음. 그동안 코드를 아는 사람은 파티에 들어올 수 있으니 믿는 사람에게만 전달.
 - 연결 신호는 공개 중계 서비스인 [ntfy.sh](https://ntfy.sh)를 거침. 코드를 아는 사람만 풀 수 있게 암호화하고, 중계 서비스에는 최대 12시간 남음. 연결된 뒤에는 사용하지 않음.
@@ -53,7 +53,7 @@ Ebbmark는 내 PC에서만 돌아가는 앱. 개발자가 운영하는 서버가
 
 # Privacy Policy
 
-Effective date: 2026-12-26 · Applies to version 1.9.1
+Effective date: 2026-12-26 · Applies to version 1.9.2
 
 Ebbmark runs only on your own PC. The developer operates no server and cannot receive or see any of your data. There are no ads and no analytics.
 
@@ -68,7 +68,7 @@ Ebbmark runs only on your own PC. The developer operates no server and cannot re
 | Where | What | When |
 |---|---|---|
 | chatgpt.com | Your Codex login, and the IDs and creation times of the Codex threads used on this PC | When checking usage |
-| Your Google Drive | Nickname, device name, a value that identifies this PC (part of the Windows machine ID), usage and share, daily usage for the last 90 days, hourly usage for the last 48 hours, start and end of the weekly limit, the 5-hour limit and usage within it, app version, update time, nicknames of party members | Only if you connect Google |
+| Your Google Drive | Nickname, device name, a value that identifies this PC (part of the Windows machine ID), usage and share, daily usage for the last 90 days, hourly usage for the last 48 hours, start and end of the weekly limit, the 5-hour limit and usage within it, app version, update time, nicknames and colours of party members | Only if you connect Google |
 | ntfy.sh | Encrypted connection messages (nickname, file IDs and similar) | Only when you make an invite code or join with one |
 | github.com | App version | When checking for or installing an update |
 | codex-resets.com | App version | Only if you turn on reset news, about once an hour |
@@ -80,7 +80,7 @@ Every service you connect to also sees your IP address.
 - Ebbmark asks for one permission, `drive.file`. It can read and write only files it created, and cannot see your other Drive files.
 - Your usage is encrypted and saved in `Ebbmark …` files in your own Drive. The keys are kept in a private file in your Drive.
 - When you are in a party, the usage files and the member list become readable by link. Their content stays encrypted, and only the apps of party members can open it.
-- **Party members can see each other's nickname, device names, usage and share, daily usage for the last 90 days, hourly usage for the last 48 hours and usage in the current 5-hour window.** Your Google email is not sent to them.
+- **Party members can see each other's nickname, device names, usage and share, daily usage for the last 90 days, hourly usage for the last 48 hours, usage in the current 5-hour window and chosen colours.** Your Google email is not sent to them.
 - When someone leaves or is removed, the key is changed. What they have already seen cannot be taken back.
 - An invite code works for 30 minutes and can be extended. Anyone who knows it can join during that time, so send it only to people you trust.
 - Connection messages pass through [ntfy.sh](https://ntfy.sh), a public relay. They are encrypted so that only someone with the code can read them, and stay on the relay for up to 12 hours. The relay is not used once you are connected.

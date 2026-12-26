@@ -43,6 +43,8 @@ Both PCs must be signed in to the same Codex account.
 
 A crown marks the leader. The leader can remove friends or hand the crown to someone else. If the leader leaves, the party is closed.
 
+Click the color square in front of your name to change your color. The whole party sees the same color.
+
 Codex must be installed on the PC. The app is not code-signed, so Windows may show "Windows protected your PC". Press **More info → Run anyway**.
 
 Plans with a separate 5-hour limit, such as Plus, also show a 5-hour bar under the weekly one. The split by person is an estimate.

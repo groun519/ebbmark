@@ -2149,6 +2149,8 @@ typedef struct { char name[128]; double units, used, est, alloc, burst; i64 upda
 typedef struct { char key[256]; char id[64]; } Member;
 typedef struct { double weekly, chat, bg, dive, sorted; i64 weekly_at, plan_at, tickets_at; int tickets; Burst burst; } Acc;
 
+static void tints_take(const char *obj, const char *owner);
+
 static void add_member(Person **pp, int *np, const char *obj, i64 cycle_end, Acc *acc)
 {
     Str name = {0}, dev = {0};
@@ -2174,6 +2176,7 @@ static void add_member(Person **pp, int *np, const char *obj, i64 cycle_end, Acc
     const char *ae, *ar = j_get_raw(obj, "alloc", &ae);
     if (ar && updated >= p->updated) { p->has_alloc = 1; p->alloc = strtod(ar, NULL); }
     if (updated > p->updated) p->updated = updated;
+    tints_take(obj, p->name);
     char label[64];
     lstrcpynA(label, dev.n ? dev.p : "?", sizeof label);
     int d = 0;
@@ -2247,6 +2250,7 @@ typedef struct { UINT32 version; void *callback; BOOL noThread, noCodecs; } Gdip
     X(GdipDrawString, (void *, const WCHAR *, INT, void *, const RectF_ *, void *, void *)) \
     X(GdipMeasureString, (void *, const WCHAR *, INT, void *, const RectF_ *, void *, RectF_ *, INT *, INT *)) \
     X(GdipCreateHICONFromBitmap, (void *, HICON *)) \
+    X(GdipDrawImageRect, (void *, void *, float, float, float, float)) \
     X(GdipSaveImageToFile, (void *, const WCHAR *, const GUID *, const void *)) \
     X(GdipDeleteGraphics, (void *)) \
     X(GdipDisposeImage, (void *))
@@ -2256,7 +2260,8 @@ GDIP_FUNCS(GDIP_DECL)
 #define GDIP_LOAD(n, a) if (!(p_##n = (n##_t)GetProcAddress(m, #n))) return 0;
 
 static const GUID PNG_CLSID = {0x557cf406, 0x1a04, 0x11d3, {0x9a, 0x73, 0x00, 0x00, 0xf8, 0x1e, 0xf3, 0x2e}};
-static const DWORD PALETTE[8] = {0xFF338CED, 0xFFE76624, 0xFF00A888, 0xFFD28E05, 0xFFE24D8B, 0xFF0AAC23, 0xFF9887EF, 0xFFEB6263};
+#define PALETTE_N 9
+static const DWORD PALETTE[PALETTE_N] = {0xFF4B93F5, 0xFFF5923E, 0xFF58C46C, 0xFF9C78F0, 0xFFEFC53F, 0xFFEF76B5, 0xFF58C7F0, 0xFFF0605D, 0xFF2DB8A6};
 
 #define C_BG 0xFF1E1F22
 #define C_TRACK 0xFF383A40
@@ -2566,6 +2571,7 @@ static void save_net_id(const char *id)
 
 #include "lang.h"
 #include "update.h"
+#include "tint.h"
 #include "view.h"
 #include "codex.h"
 
@@ -2912,6 +2918,8 @@ static int push_main(const char *cmd)
         days_add(&payload);
         hours_add(&payload, now);
     }
+    tints_load();
+    tints_add(&payload);
     s_cat(&payload, ",\"ver\":\"" VERSION "\"}");
     if (!solo() && !net_init()) { log_to(L"push.log", "network init failed"); return 1; }
     const char *err = solo() ? solo_view(payload.p, end, window, now) : push(payload.p);

@@ -79,6 +79,17 @@ static void burst_load(void)
     free(order);
 }
 
+static const char *tint_holder(DWORD c);
+
+static void tint_load(int k)
+{
+    const char *who = tint_holder(PALETTE[k]);
+    g_nitems = who != NULL;
+    g_items[0].ver[0] = 0;
+    s_clear(&g_items[0].text);
+    if (who) s_fmt(&g_items[0].text, TR("%s 사용 중", "Used by %s"), who);
+}
+
 static void notes_load(int kind)
 {
     wchar_t path[PATH_CAP];
@@ -88,6 +99,7 @@ static void notes_load(int kind)
     g_nitems = 0;
     if (kind == NOTE_PACE) { pace_load(); return; }
     if (kind == NOTE_BURST) { burst_load(); return; }
+    if (kind >= NOTE_TINT) { tint_load(kind - NOTE_TINT); return; }
     wpath(path, g_data, L"update.json");
     if (read_file(path, &text) && text.n && text.p[0] == '{')
     {

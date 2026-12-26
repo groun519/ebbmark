@@ -532,6 +532,8 @@ static u64 payload_mark(const char *payload)
         if (j_get_str(payload, TEXTS[i], &v)) { s_cat(&s, v.p); s_cat(&s, "|"); }
     const char *e, *a = j_get_raw(payload, "alloc", &e);
     s_fmt(&s, "%I64d|%.0f|%.2f|%.1f|%.2f|%.2f|%.2f|%.2f|%.0f", (i64)j_get_num(payload, "cycleEnd"), j_get_num(payload, "units"), j_get_num(payload, "pct"), j_get_num(payload, "weekly"), j_get_num(payload, "chat"), a ? strtod(a, NULL) : -1.0, j_get_num(payload, "dive"), j_get_num(payload, "sorted"), j_get_num(payload, "tickets"));
+    a = j_get_raw(payload, "tints", &e);
+    if (a) s_add(&s, a, e - a);
     u64 h = fnv64(s.p, s.n);
     s_free(&s);
     s_free(&v);

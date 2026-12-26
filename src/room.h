@@ -53,6 +53,8 @@ static void mate_pc(Mate *m, const char *device, const char *name)
     m->npcs++;
 }
 
+#include "tint_paint.h"
+
 static int room_load(void)
 {
     static u64 last;
@@ -203,6 +205,7 @@ static float paint_mate(float y, const Mate *m, const MatePc *p, int first, int 
             paint_crown(end + 3, y + 8, C_TEXT3, 0);
             add_hit(end - 2, y + 2, 24, 24, ACT_GIVE, i);
         }
+        x = paint_tint(x, y, name, me, p ? (int)(p - g_pcs) + 1 : 0);
         w = text_width(name, f_text);
         if (w > end - x - (me ? 30 : 0) - (host ? 20 : 0)) w = end - x - (me ? 30 : 0) - (host ? 20 : 0);
         draw_text(name, f_text, C_TEXT1, x - 2, y + 5, w + 5, 18, 0);
@@ -216,7 +219,8 @@ static float paint_mate(float y, const Mate *m, const MatePc *p, int first, int 
         if (p && end - x > 30) draw_text(p->device, f_small, C_TEXT3, x, y + 6, end - x, 16, 0);
         if (out) close_mark(y + 3, me ? ACT_LEAVE : ACT_KICK, i);
     }
-    return y + 28;
+    y += 28;
+    return me && g_tint_row == (p ? (int)(p - g_pcs) + 1 : 0) ? paint_tints(y, name) : y;
 }
 
 static float paint_mates(float y, int shared)
@@ -452,6 +456,13 @@ static void paint_accounts(void)
     y = g_adding ? paint_services(y) : y + 32;
     float room = ROOM_END - ROOM_TOP, total = y - start;
     g_room_over = total > room ? (int)(total - room) + 1 : 0;
+    if (g_tint_low > 0 && g_room_scroll < g_room_over)
+    {
+        g_room_scroll += (int)g_tint_low + 1;
+        if (g_room_scroll > g_room_over) g_room_scroll = g_room_over;
+        if (g_set) InvalidateRect(g_set, NULL, FALSE);
+    }
+    g_tint_low = g_tint_moved = 0;
     if (g_room_over) scrollbar(ROOM_TOP, room, (double)g_room_scroll / g_room_over, room / total);
     const char *note = g_sharer ? TR("처리 중", "One moment") : g_room_note ? g_room_note : g_adder ? TR("브라우저에서 로그인", "Sign in in the browser") : g_add_error;
     if (note) draw_text(note, f_small, (g_room_note && g_note_warn) || note == g_add_error ? C_WARN : C_TEXT2, L - 2, ROOM_END + 4, W + 4, 16, 0);
@@ -484,6 +495,7 @@ static void room_reset(void)
 {
     g_ask = ASK_NONE;
     g_copied = g_adding = 0;
+    g_tint_row = -1;
     g_dlg.act = ACT_NONE;
     g_room_note = g_add_error = NULL;
     if (g_edit_ask) SetWindowTextW(g_edit_ask, L"");
@@ -736,6 +748,37 @@ static void room_action(int act, int arg)
         dialog_open(act, arg, m->card, TR("파티 해지", "Close the party"), TR("모든 파티원의 연결이 끊김\n파티를 유지하려면 파티장 넘기기 먼저", "Everyone is disconnected\nHand over the leader first to keep it"), TR("해지", "Close party"), 1);
     else if (act == ACT_LEAVE)
         dialog_open(act, arg, m->card, TR("파티 나가기", "Leave the party"), TR("파티원과 서로 볼 수 없음", "You and the party no longer see each other"), TR("나가기", "Leave"), 1);
+}
+
+static void redraw(void);
+
+static void tint_action(int act, int arg)
+{
+    DWORD used[MAX_TINTS], c = 0;
+    int n = tint_used(used);
+    notes_hide();
+    if (act == ACT_TINT)
+    {
+        g_tint_row = g_tint_row == arg ? -1 : arg;
+        g_tint_more = 0;
+        g_tint_moved = 1;
+    }
+    else if (act == ACT_TINT_MORE)
+    {
+        g_tint_more = !g_tint_more;
+        g_tint_moved = 1;
+    }
+    else if (act == ACT_TINT_SET) c = PALETTE[arg];
+    else
+    {
+        c = field_cell(arg / 1000 * FIELD_NY / 1000 * FIELD_NX + arg % 1000 * FIELD_NX / 1000);
+        if (tint_near(c, used, n) < tint_reach(used, n)) return;
+    }
+    if (c && !tint_pick(g_tint_name, c)) { room_say(TR("저장 실패", "Could not save"), 1); return; }
+    for (int i = 0; c && i < g_view.np; i++)
+        if (_stricmp(g_view.pp[i].name, g_tint_name) == 0) g_view.pp[i].color = c;
+    if (c) { ask_refresh(); redraw(); }
+    settings_repaint();
 }
 
 static void drop_account(const char *id);

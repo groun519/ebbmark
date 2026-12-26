@@ -144,7 +144,7 @@ static void notes_show(HWND owner, int kind)
     SetTimer(g_tray, NOTE_TIMER, 100, NULL);
 }
 
-static int shows_notes(const Hit *h) { return h && (h->act == ACT_NOTES || h->act == ACT_INSTALL || h->act == ACT_PACE || (h->act == ACT_NEWS && h->arg == NOTE_PACE)); }
+static int shows_notes(const Hit *h) { return h && (h->act == ACT_NOTES || h->act == ACT_INSTALL || h->act == ACT_PACE || h->act == ACT_TINT_USED || (h->act == ACT_NEWS && h->arg == NOTE_PACE)); }
 
 static void notes_step(void)
 {
@@ -680,6 +680,10 @@ static void do_action(int act, int arg)
     case ACT_JOIN_MORE:
     case ACT_JOIN_END:
     case ACT_LEAVE: room_action(act, arg); return;
+    case ACT_TINT:
+    case ACT_TINT_SET:
+    case ACT_TINT_MORE:
+    case ACT_TINT_FIELD: tint_action(act, arg); return;
     case ACT_STATS: settings_close(); set_open(0); stats_open(); show_windows(); return;
     case ACT_GOOGLE: stats_close(); set_open(0); settings_open(g_inst_handle, 1); show_windows(); return;
     case ACT_GOOGLE_LOGIN: room_reset(); start_google(L"--login"); return;
@@ -1200,6 +1204,7 @@ static LRESULT CALLBACK tray_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
             const Hit *h = hit_at((short)LOWORD(lp), (short)HIWORD(lp));
             if (!h || h->act == ACT_NONE) return 0;
             int act = h->act, arg = h->arg;
+            if (act == ACT_TINT_FIELD) arg = tint_spot(h, (short)LOWORD(lp), (short)HIWORD(lp));
             if (act != ACT_LOGIN && act != ACT_ASK_GO && act != ACT_JOIN_MORE) pick_open(0);
             do_action(act, arg);
             return 0;
@@ -1210,7 +1215,7 @@ static LRESULT CALLBACK tray_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
             GetCursorPos(&p);
             ScreenToClient(w, &p);
             const Hit *h = hit_at(p.x, p.y);
-            SetCursor(LoadCursorW(NULL, (LPCWSTR)(h && h->act != ACT_NONE && h->act != ACT_PACE ? IDC_HAND : IDC_ARROW)));
+            SetCursor(LoadCursorW(NULL, (LPCWSTR)(h && h->act != ACT_NONE && h->act != ACT_PACE && h->act != ACT_TINT_USED ? h->act == ACT_TINT_FIELD ? IDC_CROSS : IDC_HAND : IDC_ARROW)));
             return TRUE;
         }
     }

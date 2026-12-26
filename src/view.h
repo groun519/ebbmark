@@ -9,22 +9,14 @@ static void rank_people(Person *pp, int np, const char *alloc)
     for (int i = 0; i < np; i++)
     {
         Person *p = &pp[i];
-        int order = 0;
         qsort(p->dev, p->ndev, sizeof(Dev), by_used);
-        for (int j = 0; j < np; j++)
-            if (strcmp(pp[j].name, p->name) < 0) order++;
-        p->color = order < 8 ? PALETTE[order] : C_MUTED;
         const char *ae, *lim = j_get_raw(alloc, p->name, &ae);
         if (lim && !p->has_alloc) { p->has_alloc = 1; p->alloc = strtod(lim, NULL); }
     }
     for (int i = 0; i < np; i++)
         for (int j = i + 1; j < np; j++)
             if (pp[j].used > pp[i].used) { Person t = pp[i]; pp[i] = pp[j]; pp[j] = t; }
-}
-
-static void view_text(Str *s, const char *z)
-{
-    for (; *z; z++) s_add(s, *z == '\t' || *z == '\n' || *z == '\r' ? " " : z, 1);
+    tints_rank(pp, np);
 }
 
 static int write_view(const Person *pp, int np, const Acc *acc, i64 cycle_end, i64 window, i64 now, const Update *u)
@@ -129,6 +121,23 @@ static void burst_split(const char *obj, Person *pp, int np, const Burst *b)
     }
 }
 
+static int newcomer(i64 now)
+{
+    int others = 0;
+    if (!g_own.host[0]) return 0;
+    for (int i = 0; i < g_nreports; i++)
+    {
+        const Report *r = &g_reports[i];
+        Str name = {0};
+        if (!report_shown(r, now) || strcmp(r->card, g_own.card) == 0 || !j_get_str(r->text.p, "name", &name)) continue;
+        int met = tint_find(name.p) != NULL;
+        s_free(&name);
+        if (met) return 0;
+        others = 1;
+    }
+    return others;
+}
+
 static const char *solo_view(const char *payload, i64 cycle_end, i64 window, i64 now)
 {
     Person *pp = NULL;
@@ -140,6 +149,7 @@ static const char *solo_view(const char *payload, i64 cycle_end, i64 window, i64
     if (google_load())
     {
         err = share_sync(payload, now);
+        if (newcomer(now)) tints_yield();
         Str ver = {0};
         for (int i = 0; i < g_nreports; i++)
         {
