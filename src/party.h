@@ -730,7 +730,7 @@ static const char *party_open(void)
     return ok ? NULL : "google sharing change failed";
 }
 
-static const char *read_people(Card *lead, int hosting)
+static const char *read_people(Card *lead, int hosting, int *sealed)
 {
     int lost = 0, gone = 0;
     for (int i = 0; i < g_own.nfiles; i++)
@@ -762,15 +762,9 @@ static const char *read_people(Card *lead, int hosting)
         }
         card_free(&c);
     }
-    if (hosting && gone && !rekey(lead)) return "google file write failed";
+    *sealed = !hosting || !gone || rekey(lead);
+    if (!*sealed) return "google file write failed";
     return lost ? "some usage could not be read" : NULL;
-}
-
-static const char *party_wait(const char *payload, i64 now)
-{
-    const char *err = report_mine(payload, now);
-    crew_save();
-    return err ? err : "party leader could not be read";
 }
 
 static const char *party_sync(const char *payload, i64 now)
@@ -778,7 +772,7 @@ static const char *party_sync(const char *payload, i64 now)
     static const wchar_t *OLD[] = {L"room.tsv", L"joined.tsv", L"peers.tsv", L"code.tsv"};
     Card mine, lead;
     const char *err = google_access(), *part;
-    int hosting = 1;
+    int hosting = 1, sealed = 1;
     if (err || (err = own_ready()) || (err = card_mine(&mine))) return err;
     memset(&lead, 0, sizeof lead);
     if (!g_own.host[0] && mine.next[0]) step_down(&mine);
@@ -789,7 +783,7 @@ static const char *party_sync(const char *payload, i64 now)
         {
             card_free(&mine);
             card_free(&lead);
-            if (res == FOLLOW_WAIT) return party_wait(payload, now);
+            if (res == FOLLOW_WAIT) return "party leader could not be read";
             memset(&lead, 0, sizeof lead);
             if (!party_reset()) return "leaving the party failed";
             if ((err = own_ready()) || (err = card_mine(&mine))) return err;
@@ -804,16 +798,17 @@ static const char *party_sync(const char *payload, i64 now)
     }
     reports_keep(0);
     if (card_stale(&mine) && !card_put(&mine)) err = "google file write failed";
+    part = read_people(hosting ? &mine : &lead, hosting, &sealed);
+    if (!err) err = part;
+    if (!sealed)
+    {
+        card_free(&mine);
+        card_free(&lead);
+        return err;
+    }
+    if (hosting && g_own.shared && !mine.ncrew) { g_own.shared = 0; key_save(); }
     part = report_mine(payload, now);
     if (!err) err = part;
-    part = read_people(hosting ? &mine : &lead, hosting);
-    if (!err) err = part;
-    if (hosting)
-    {
-        if (g_own.shared && !mine.ncrew) { g_own.shared = 0; key_save(); }
-        part = report_mine(NULL, now);
-        if (!err) err = part;
-    }
     part = party_open();
     if (!err) err = part;
     crew_save();

@@ -5,6 +5,7 @@
 #define ICON_GEAR "\xEE\x9C\x93"
 #define ICON_DOWN "\xEE\x9C\x8D"
 #define ICON_UP "\xEE\x9C\x8E"
+#define ICON_CHART "\xEE\xA7\x92"
 #define C_NEW 0xFF43C26B
 #define ICON_INFO "\xEE\xA5\x86"
 #define ICON_WARN "\xEE\x9E\xBA"
@@ -22,14 +23,14 @@
 #define WHO_SHOWN -2
 #define MAX_HITS 64
 
-enum { ACT_NONE, ACT_REFRESH, ACT_PIN, ACT_SAVE, ACT_BACK, ACT_CHIP, ACT_SHOW, ACT_WHO, ACT_FREE, ACT_SHAPE, ACT_LANG, ACT_SETTINGS, ACT_NOTES, ACT_INSTALL, ACT_PERSON, ACT_OTHER, ACT_OPEN, ACT_EXIT, ACT_ADD_ACCOUNT, ACT_GOOGLE, ACT_GOOGLE_LOGIN, ACT_GOOGLE_LOGOUT, ACT_LOGIN, ACT_TAB, ACT_ADD, ACT_DROP, ACT_CODE_COPY, ACT_ASK_GO, ACT_KICK, ACT_LEAVE, ACT_GIVE, ACT_KEEP, ACT_INVITE, ACT_INVITE_MORE, ACT_INVITE_END, ACT_JOIN_MORE, ACT_JOIN_END, ACT_YES, ACT_NO, ACT_BAR, ACT_NEWS, ACT_NEWS_ON, ACT_PACE };
+enum { ACT_NONE, ACT_REFRESH, ACT_PIN, ACT_SAVE, ACT_BACK, ACT_CHIP, ACT_SHOW, ACT_WHO, ACT_FREE, ACT_SHAPE, ACT_LANG, ACT_SETTINGS, ACT_NOTES, ACT_INSTALL, ACT_PERSON, ACT_OTHER, ACT_OPEN, ACT_EXIT, ACT_ADD_ACCOUNT, ACT_GOOGLE, ACT_GOOGLE_LOGIN, ACT_GOOGLE_LOGOUT, ACT_LOGIN, ACT_TAB, ACT_ADD, ACT_DROP, ACT_CODE_COPY, ACT_ASK_GO, ACT_KICK, ACT_LEAVE, ACT_GIVE, ACT_KEEP, ACT_INVITE, ACT_INVITE_MORE, ACT_INVITE_END, ACT_JOIN_MORE, ACT_JOIN_END, ACT_YES, ACT_NO, ACT_BAR, ACT_NEWS, ACT_NEWS_ON, ACT_PACE, ACT_STATS };
 enum { SHOW_TOTAL = 1, SHOW_RESET = 2, SHOW_BAR = 4, SHOW_ME = 8, SHOW_OTHERS = 16, SHOW_RUNOUT = 32, SHOW_MINE = 64 };
 enum { WHO_HIDE, WHO_DOT, WHO_BAR };
 enum { NOTE_UPDATE, NOTE_FRESH, NOTE_VERSION, NOTE_PACE };
 enum { UPD_IDLE, UPD_INSTALLING, UPD_FAILED };
 
 typedef struct { float x, y, w, h; int act, arg; } Hit;
-typedef struct { i64 at, cycle_end, window; double weekly, chat, bg, dive, sorted; int tickets; char ver[16]; int np; Person *pp; } View;
+typedef struct { i64 at, cycle_end, window, before_reset; double weekly, chat, bg, dive, sorted; int tickets; char ver[16]; int np; Person *pp; } View;
 
 typedef struct { int mode; char name[128]; } Who;
 typedef enum { ROW_PERSON, ROW_DEVICE, ROW_OTHER, ROW_CHAT, ROW_DIVE, ROW_BACKGROUND, ROW_PENDING, ROW_UNKNOWN } RowKind;
@@ -52,7 +53,7 @@ static char g_upd_error[200], g_seen[16];
 static HANDLE g_adder;
 static const char *g_add_error;
 static int g_have_codex;
-static void *f_big, *f_name, *f_bold, *f_text, *f_small, *f_icon, *f_chev, *f_num, *f_num3, *g_dash, *g_line_pen;
+static void *f_big, *f_name, *f_bold, *f_text, *f_small, *f_icon, *f_chev, *f_num, *f_num3, *g_dash, *g_line_pen, *g_curve_pen;
 
 #include "news.h"
 
@@ -69,10 +70,10 @@ static int view_load(void)
     memset(&g_view, 0, sizeof g_view);
     for (char *line = s.p; line && *line;)
     {
-        char *nl = strchr(line, '\n'), *f[10];
+        char *nl = strchr(line, '\n'), *f[11];
         if (nl) *nl = 0;
         char kind = line[0];
-        int n = split(line, f, 10);
+        int n = split(line, f, 11);
         if (kind == 'V' && n >= 7)
         {
             g_view.at = _atoi64(f[1]);
@@ -84,6 +85,7 @@ static int view_load(void)
             g_view.dive = n >= 8 ? strtod(f[7], NULL) : 0;
             g_view.sorted = n >= 9 ? strtod(f[8], NULL) : -1;
             g_view.tickets = n >= 10 ? atoi(f[9]) : 0;
+            g_view.before_reset = n >= 11 ? _atoi64(f[10]) : 0;
         }
         else if (kind == 'U' && n >= 2) lstrcpynA(g_view.ver, f[1], sizeof g_view.ver);
         else if (kind == 'P' && n >= 6)
@@ -303,6 +305,8 @@ static void paint_updated(float y)
     add_hit(14, y - 3, w + 24, 25, ACT_NOTES, NOTE_FRESH);
 }
 
+static int stats_ready(void) { return !g_fixed && g_account[0]; }
+
 static float paint_header(float y)
 {
     char t[64];
@@ -314,6 +318,12 @@ static float paint_header(float y)
     draw_text(ICON_GEAR, f_icon, C_TEXT2, x, y + 2, 24, 20, 1);
     add_hit(x, y - 3, 24, 25, ACT_SETTINGS, 0);
     if (google_button(x - 26, y)) x -= 26;
+    if (stats_ready())
+    {
+        x -= 26;
+        draw_text(ICON_CHART, f_icon, C_TEXT2, x, y + 2, 24, 20, 1);
+        add_hit(x, y - 3, 24, 25, ACT_STATS, 0);
+    }
     x -= 26;
     draw_text(g_pinned ? ICON_UNPIN : ICON_PIN, f_icon, g_pinned ? C_TEXT1 : C_TEXT2, x, y + 2, 24, 20, 1);
     add_hit(x, y - 3, 24, 25, ACT_PIN, 0);

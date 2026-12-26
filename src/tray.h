@@ -27,6 +27,16 @@ static int installed(void);
 #include "settings.h"
 #include "fold.h"
 
+static void present(HWND win, float (*paint)(float));
+static void redraw(void);
+static void show_windows(void);
+static void set_open(int open);
+static void ui_save(void);
+
+#include "stats.h"
+
+static HWND beside(void) { return g_set ? g_set : g_stats && !g_stat_covered && !g_open && !g_folded ? g_stats : NULL; }
+
 static const Hit *hit_at(int px, int py);
 
 static float measure(float (*paint)(float), int *w, int *h)
@@ -80,10 +90,10 @@ static void present(HWND win, float (*paint)(float))
         SIZE size = {w, h};
         BLENDFUNCTION blend = {AC_SRC_OVER, 0, 255, AC_SRC_ALPHA};
         place(w, h, win == g_mini, &at);
-        if (win == g_mini && g_set)
+        if (win == g_mini && beside())
         {
             RECT r;
-            GetWindowRect(g_set, &r);
+            GetWindowRect(beside(), &r);
             RECT wa;
             int side = (int)(8 * g_scale);
             area_at((r.left + r.right) / 2, (r.top + r.bottom) / 2, &wa);
@@ -93,6 +103,7 @@ static void present(HWND win, float (*paint)(float))
         if (win == g_ghost) at = g_ghost_at;
         if (win == g_tab) at = g_tab_at;
         if (win == g_note) at = g_note_at;
+        if (win == g_stats) at = g_stats_at;
         if (win == g_mini && g_moving) at = g_slide_from;
         if (g_folded && !g_set && g_fold_pos > 0 && win == widget()) fold_clip(&at, &size, &from);
         HGDIOBJ old = SelectObject(dc, dib);
@@ -220,6 +231,11 @@ static void ui_load(void)
         if (p) *p = 0;
         int n = split(line, f, 3);
         if (n == 3 && strcmp(f[0], "who") == 0) who_add(f[2], atoi(f[1]));
+        else if (n == 3 && strcmp(f[0], "stats") == 0)
+        {
+            g_stat_span = atoi(f[1]) & 3;
+            g_stat_plot = atoi(f[2]) % 3;
+        }
         else if (n == 2 && strcmp(f[0], "seen") == 0) lstrcpynA(g_seen, f[1], sizeof g_seen);
         else if (n == 2 && strcmp(f[0], "news") == 0) g_news_on = atoi(f[1]) == 1;
     }
@@ -242,6 +258,7 @@ static void ui_save(void)
     }
     if (g_seen[0]) s_fmt(&s, "seen\t%s\n", g_seen);
     if (g_news_on) s_cat(&s, "news\t1\n");
+    if (g_stat_span != SPAN_WEEK || g_stat_plot) s_fmt(&s, "stats\t%d\t%d\n", g_stat_span, g_stat_plot);
     write_atomic(L"ui.tsv", s.p, s.n);
     s_free(&s);
 }
@@ -260,7 +277,7 @@ static void redraw(void)
 static void set_pace(void)
 {
     static UINT pace;
-    UINT want = !g_open && !mini_shown() ? 15000 : view_countdown(NULL) ? 250 : 1000;
+    UINT want = !g_open && !g_stats && !mini_shown() ? 15000 : view_countdown(NULL) ? 250 : 1000;
     if (want == pace) return;
     pace = want;
     SetTimer(g_tray, 1, want, NULL);
@@ -268,7 +285,7 @@ static void set_pace(void)
 
 static void show_tab(void)
 {
-    int rest = g_folded && !g_open && !mini_shown(), on = !g_set && !g_moving && (rest || ((g_open || mini_shown()) && (g_hover || g_folded)));
+    int rest = g_folded && !g_open && !mini_shown(), on = !beside() && !g_moving && (rest || ((g_open || mini_shown()) && (g_hover || g_folded)));
     if (g_open && g_folded && !g_fold_big && !g_hover) on = 0;
     if (rest)
     {
@@ -426,7 +443,7 @@ static int hovered(void)
 static void hover_step(void)
 {
     DWORD now = GetTickCount();
-    if (g_moving || g_set)
+    if (g_moving || beside())
     {
         g_hover = 0;
         show_tab();
@@ -662,12 +679,13 @@ static void do_action(int act, int arg)
     case ACT_JOIN_MORE:
     case ACT_JOIN_END:
     case ACT_LEAVE: room_action(act, arg); return;
-    case ACT_GOOGLE: set_open(0); settings_open(g_inst_handle, 1); show_windows(); return;
+    case ACT_STATS: settings_close(); set_open(0); stats_open(); show_windows(); return;
+    case ACT_GOOGLE: stats_close(); set_open(0); settings_open(g_inst_handle, 1); show_windows(); return;
     case ACT_GOOGLE_LOGIN: room_reset(); start_google(L"--login"); return;
     case ACT_GOOGLE_LOGOUT: dialog_open(act, 0, "", TR("구글 연결 끊기", "Disconnect Google"), TR("이 PC의 사용량이 파티에서 사라짐", "This PC's usage is removed from the party"), TR("끊기", "Disconnect"), 1); return;
     case ACT_LOGIN: add_account(); if (g_set) { settings_repaint(); return; } break;
     case ACT_ADD_ACCOUNT: if (arg < g_nlogins) { account_set(&g_logins[arg]); account_shown(); } return;
-    case ACT_SETTINGS: set_open(0); settings_open(g_inst_handle, 0); show_windows(); return;
+    case ACT_SETTINGS: stats_close(); set_open(0); settings_open(g_inst_handle, 0); show_windows(); return;
     case ACT_CHIP: if (arg < g_view.np) { set_edit(g_edit_name, g_view.pp[arg].name); SetFocus(g_edit_name); } return;
     case ACT_FREE:
         g_free = !g_free;
@@ -776,6 +794,7 @@ static void show_menu(void)
     AppendMenuW(m, MF_STRING, ACT_OPEN, TR(L"열기", L"Open"));
     AppendMenuW(m, MF_STRING | (g_pinned ? MF_CHECKED : 0), ACT_PIN, TR(L"화면에 고정", L"Pin to screen"));
     AppendMenuW(m, MF_STRING, ACT_REFRESH, TR(L"새로고침", L"Refresh"));
+    if (stats_ready()) AppendMenuW(m, MF_STRING, ACT_STATS, TR(L"통계", L"Statistics"));
     AppendMenuW(m, MF_STRING, ACT_SETTINGS, TR(L"설정", L"Settings"));
     if (has_update()) AppendMenuW(m, MF_STRING, ACT_INSTALL, TR(L"업데이트 설치", L"Install update"));
     AppendMenuW(m, MF_SEPARATOR, 0, NULL);
@@ -1034,7 +1053,7 @@ static void tick(void)
         PostQuitMessage(0);
         return;
     }
-    DWORD now = GetTickCount(), gap = g_open || mini_shown() ? 60000 : 120000;
+    DWORD now = GetTickCount(), gap = g_open || g_stats || mini_shown() ? 60000 : 120000;
     if (g_child && WaitForSingleObject(g_child, 0) == WAIT_OBJECT_0) { CloseHandle(g_child); g_child = NULL; }
     check_installer();
     check_adder();
@@ -1062,6 +1081,7 @@ static void tick(void)
     }
     if (g_wait_view && now - g_wait_view > 45000) g_wait_view = 0;
     if (view_load()) { update_icon(NIM_MODIFY); settings_fit(); }
+    if (g_stats && stat_load()) stats_draw();
     i64 age = now_ms() - g_view.at;
     if (!g_child && (age < 0 || age > gap) && (!g_child_at || now - g_child_at > gap)) start_pull();
     news_tick();
@@ -1094,6 +1114,7 @@ static LRESULT CALLBACK tray_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
         InvalidateRect(w, NULL, FALSE);
         return 0;
     }
+    if (g_stats && w == g_stats) return stats_proc(w, msg, wp, lp);
     if (msg == WM_TIMER) { tick(); return 0; }
     if (msg == WM_COMMAND && w == g_tray) { do_action(LOWORD(wp), 0); return 0; }
     if (g_set && w == g_set)
@@ -1119,6 +1140,17 @@ static LRESULT CALLBACK tray_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
             SetBkColor((HDC)wp, (HWND)lp == g_edit_ask ? RGB(0x17, 0x18, 0x1A) : RGB(0x2B, 0x2D, 0x31));
             return (LRESULT)((HWND)lp == g_edit_ask ? g_ask_brush : g_edit_brush);
         }
+    }
+    if (msg == WM_CLOSE && g_set && w == g_set) return SendMessageW(w, WM_COMMAND, IDCANCEL, 0);
+    if (msg == WM_CLOSE && w != g_tray)
+    {
+        if (w == g_full) set_open(0);
+        return 0;
+    }
+    if (w == g_mini && beside() == g_stats && g_stats)
+    {
+        if (msg == WM_LBUTTONUP) { g_at_mini = 1; set_open(1); return 0; }
+        if (msg == WM_LBUTTONDOWN || msg == WM_MOUSEMOVE) return 0;
     }
     if (msg == WM_MOUSEMOVE && !g_hovering && !g_set && (w == g_mini || w == g_full || w == g_tab))
     {
@@ -1216,6 +1248,7 @@ static int make_tools(void)
     p_GdipCreatePen1(C_TEXT1, 1.6f, 0, &g_dash);
     p_GdipSetPenDashStyle(g_dash, 1);
     p_GdipCreatePen1(C_TEXT1, 1.2f, 0, &g_line_pen);
+    p_GdipCreatePen1(C_TEXT1, 2.0f, 0, &g_curve_pen);
     return 1;
 }
 

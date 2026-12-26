@@ -8,6 +8,7 @@
 #include <objbase.h>
 #include <shellapi.h>
 #include <stdarg.h>
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -99,7 +100,9 @@ static char g_buf[32768];
 #define DAYS_FILE L"days.tsv"
 #define DAYS_KEEP 90
 #define DAYS_CAP 160
-typedef struct { int day; double was, now; } Day;
+#define HOURS_KEEP 48
+#define STATS_FILE L"stats.tsv"
+typedef struct { int day; double was, now, pct; } Day;
 
 static void wpath(wchar_t *out, const wchar_t *dir, const wchar_t *name)
 {
@@ -589,6 +592,7 @@ static Cyc *cyc_find(unsigned reset, int create)
 static unsigned g_srv_team;
 static i64 g_srv_team_at;
 static double g_srv_used, g_srv_win;
+static i64 g_srv_before_reset;
 static int g_tickets;
 
 static int spans_overlap(const Cyc *a, const Cyc *b)
@@ -1317,44 +1321,6 @@ static void load_team_srv(void)
     s_free(&s);
 }
 
-static int by_day(const void *a, const void *b) { return ((const Day *)b)->day - ((const Day *)a)->day; }
-
-static void days_add(Str *p)
-{
-    static Day days[DAYS_CAP];
-    wchar_t path[PATH_CAP];
-    Str s = {0};
-    int n = 0;
-    wpath(path, g_store, DAYS_FILE);
-    if (read_file(path, &s) && s.n)
-        for (char *line = s.p; line && *line && n < DAYS_KEEP; line = strchr(line, '\n'), line = line ? line + 1 : NULL)
-            if (sscanf(line, "%d\t%lf", &days[n].day, &days[n].was) == 2) days[n++].now = 0;
-    for (int i = 0; i < g_nrecs; i++)
-    {
-        if (!rec_team(&g_recs[i])) continue;
-        time_t sec = (time_t)g_recs[i].sec;
-        struct tm *t = localtime(&sec);
-        int day = t ? (t->tm_year + 1900) * 10000 + (t->tm_mon + 1) * 100 + t->tm_mday : 0, k = 0;
-        while (k < n && days[k].day != day) k++;
-        if (!day || k == DAYS_CAP) continue;
-        if (k == n) { days[n].day = day; days[n].was = days[n].now = 0; n++; }
-        days[k].now += g_recs[i].units;
-    }
-    qsort(days, n, sizeof(Day), by_day);
-    if (n > DAYS_KEEP) n = DAYS_KEEP;
-    s_clear(&s);
-    s_cat(p, ",\"days\":[");
-    for (int i = 0; i < n; i++)
-    {
-        double units = days[i].now > days[i].was ? days[i].now : days[i].was;
-        s_fmt(&s, "%d\t%.0f\n", days[i].day, units);
-        s_fmt(p, "%s[%d,%.0f]", i ? "," : "", days[i].day, units);
-    }
-    s_cat(p, "]");
-    if (n) write_in(g_store, DAYS_FILE, s.p, s.n);
-    s_free(&s);
-}
-
 static int write_payload(i64 now)
 {
     load_team_srv();
@@ -1386,7 +1352,6 @@ static int write_payload(i64 now)
     s_json(&p, g_mid);
     s_fmt(&p, ",\"cycleEnd\":%I64d,\"window\":%I64d,\"units\":%.0f,\"responses\":%d,\"updated\":%I64d,\"weekly\":%g,\"weeklyAt\":%I64d",
           end, win, units, responses, now, fresh ? g_weekly : 0.0, fresh ? g_rate_at : start);
-    if (solo()) days_add(&p);
     s_cat(&p, "}");
     int ok = write_in(g_store, L"payload.json", p.p, p.n);
     s_free(&p);
@@ -1674,6 +1639,10 @@ typedef struct { char id[48]; i64 base_at, at; double base, val; } Snap;
 static Snap *g_snaps;
 static int g_nsnaps;
 static i64 g_srv_cycle, g_fetched, g_plan_at, g_plan_end, g_plan_start;
+#define K_MIN 0.0001
+#define K_MAX 1.0
+#define K_PRO (1.0 / 300.0)
+#define PLUS_SHARE 5
 static double g_k, g_chat, g_bg, g_dive, g_sorted;
 static int g_ask_server;
 
@@ -1704,7 +1673,7 @@ static void load_server(i64 cs)
             char *f[8];
             int n = split(line, f, 8);
             if (line[0] == 'C' && n >= 4) { g_srv_cycle = _atoi64(f[1]); g_k = strtod(f[2], NULL); g_fetched = _atoi64(f[3]); }
-            else if (line[0] == 'Z' && n >= 5) { g_srv_team = (unsigned)strtoul(f[1], NULL, 10); g_srv_team_at = _atoi64(f[2]); g_srv_used = strtod(f[3], NULL); g_srv_win = strtod(f[4], NULL); g_tickets = n >= 6 ? atoi(f[5]) : 0; }
+            else if (line[0] == 'Z' && n >= 5) { g_srv_team = (unsigned)strtoul(f[1], NULL, 10); g_srv_team_at = _atoi64(f[2]); g_srv_used = strtod(f[3], NULL); g_srv_win = strtod(f[4], NULL); g_tickets = n >= 6 ? atoi(f[5]) : 0; g_srv_before_reset = n >= 7 ? _atoi64(f[6]) : 0; }
             else if (line[0] == 'P' && n >= 8) { g_plan_at = _atoi64(f[1]); g_plan_end = _atoi64(f[2]); g_plan_start = _atoi64(f[3]); g_chat = strtod(f[4], NULL); g_bg = strtod(f[5], NULL); g_dive = strtod(f[6], NULL); g_sorted = strtod(f[7], NULL); }
             else if (line[0] == 'P') g_fetched = 0;
             else if (line[0] == 'S' && n >= 6)
@@ -1737,7 +1706,7 @@ static void save_server(i64 cs)
     Str s = {0};
     s_fmt(&s, "C\t%I64d\t%.12g\t%I64d\n", g_srv_cycle, g_k, g_fetched);
     if (g_plan_at) s_fmt(&s, "P\t%I64d\t%I64d\t%I64d\t%.6f\t%.6f\t%.6f\t%.6f\n", g_plan_at, g_plan_end, g_plan_start, g_chat, g_bg, g_dive, g_sorted);
-    if (g_srv_team) s_fmt(&s, "Z\t%u\t%I64d\t%.6f\t%.6f\t%d\n", g_srv_team, g_srv_team_at, g_srv_used, g_srv_win, g_tickets);
+    if (g_srv_team) s_fmt(&s, "Z\t%u\t%I64d\t%.6f\t%.6f\t%d\t%I64d\n", g_srv_team, g_srv_team_at, g_srv_used, g_srv_win, g_tickets, g_srv_before_reset);
     for (int i = 0; i < g_nsnaps; i++)
     {
         Snap *sn = &g_snaps[i];
@@ -1916,11 +1885,14 @@ static const char *server_sync(i64 cs, i64 window, i64 now)
     else if (!err) err = "plan history query failed";
     st = http_on(conn, "GET", "/backend-api/wham/usage", headers.p, NULL, 0, &out);
     const char *rle, *rl = st == 200 ? j_get_raw(out.p, "rate_limit", &rle) : NULL, *pwe, *pw = rl ? j_get_raw(rl, "primary_window", &pwe) : NULL;
+    const char *swe, *sw = rl ? j_get_raw(rl, "secondary_window", &swe) : NULL;
+    if (sw && *sw == '{' && (!pw || *pw != '{' || j_get_num(sw, "limit_window_seconds") > j_get_num(pw, "limit_window_seconds"))) pw = sw;
     if (pw && *pw == '{')
     {
         double reset = j_get_num(pw, "reset_at"), secs = j_get_num(pw, "limit_window_seconds");
         if (reset > 0 && secs >= 86400)
         {
+            if (g_srv_team && g_srv_used > 0 && reset > g_srv_team && !same_reset((unsigned)reset, g_srv_team)) g_srv_before_reset = g_srv_team_at;
             g_srv_team = (unsigned)reset;
             g_srv_team_at = now;
             g_srv_used = j_get_num(pw, "used_percent");
@@ -1929,6 +1901,7 @@ static const char *server_sync(i64 cs, i64 window, i64 now)
     }
     const char *te, *tickets = st == 200 ? j_get_raw(out.p, "rate_limit_reset_credits", &te) : NULL;
     if (st == 200) g_tickets = tickets && *tickets == '{' ? (int)j_get_num(tickets, "available_count") : 0;
+    if (st == 200 && g_k <= K_MIN && j_get_str(out.p, "plan_type", &v) && strcmp(v.p, "plus") == 0) g_k = K_PRO * PLUS_SHARE;
     pClose(conn);
     pClose(inet);
 done:
@@ -1953,8 +1926,8 @@ static double credits_between(int t, i64 a, i64 b)
     return s;
 }
 
-#define K_MIN 0.0001
-#define K_MAX 1.0
+
+static double usage_rate(void) { return g_k > K_MIN && g_k < K_MAX ? g_k : K_PRO; }
 
 static void my_usage(i64 cs, i64 now, double *pct, double *est, i64 *asof)
 {
@@ -1964,7 +1937,7 @@ static void my_usage(i64 cs, i64 now, double *pct, double *est, i64 *asof)
     *asof = 0;
     for (int pass = 0; pass < 2; pass++)
     {
-        double k = g_k > K_MIN && g_k < K_MAX ? g_k : 1.0 / 300.0;
+        double k = usage_rate();
         for (int t = 0; t < g_nthreads; t++)
         {
             if (!thread_active(t, cs)) continue;
@@ -1991,6 +1964,81 @@ static void my_usage(i64 cs, i64 now, double *pct, double *est, i64 *asof)
         }
         if (!pass && (den >= 1000 || num >= 2) && num / den > K_MIN && num / den < K_MAX) g_k = num / den;
     }
+}
+
+static int by_day(const void *a, const void *b) { return ((const Day *)b)->day - ((const Day *)a)->day; }
+
+static int day_serial(int day) { return (int)days_from_civil(day / 10000, day / 100 % 100, day % 100); }
+
+static int today_serial(void)
+{
+    SYSTEMTIME t;
+    GetLocalTime(&t);
+    return (int)days_from_civil(t.wYear, t.wMonth, t.wDay);
+}
+
+static int day_kept(int day)
+{
+    return today_serial() - day_serial(day) < DAYS_KEEP;
+}
+
+static void days_add(Str *p)
+{
+    static Day days[DAYS_CAP];
+    wchar_t path[PATH_CAP];
+    Str s = {0};
+    int n = 0, had = 0;
+    wpath(path, g_store, DAYS_FILE);
+    if (read_file(path, &s) && (had = s.n > 0))
+        for (char *line = s.p; line && *line && n < DAYS_KEEP; line = strchr(line, '\n'), line = line ? line + 1 : NULL)
+        {
+            Day d = {atoi(line), 0, 0, -1};
+            char *at = line + strcspn(line, "\t\n");
+            if (d.day <= 0 || *at != '\t' || !day_kept(d.day)) continue;
+            d.was = strtod(at + 1, &at);
+            if (*at == '\t') d.pct = strtod(at + 1, NULL);
+            days[n++] = d;
+        }
+    for (int i = 0; i < g_nrecs; i++)
+    {
+        if (!rec_team(&g_recs[i])) continue;
+        time_t sec = (time_t)g_recs[i].sec;
+        struct tm *t = localtime(&sec);
+        int day = t ? (t->tm_year + 1900) * 10000 + (t->tm_mon + 1) * 100 + t->tm_mday : 0, k = 0;
+        while (k < n && days[k].day != day) k++;
+        if (!day || k == DAYS_CAP || !day_kept(day)) continue;
+        if (k == n) { days[n].day = day; days[n].was = days[n].now = days[n].pct = 0; n++; }
+        days[k].now += g_recs[i].units;
+    }
+    qsort(days, n, sizeof(Day), by_day);
+    if (n > DAYS_KEEP) n = DAYS_KEEP;
+    s_clear(&s);
+    s_cat(p, ",\"days\":[");
+    for (int i = 0; i < n; i++)
+    {
+        Day *d = &days[i];
+        double units = d->now > d->was ? d->now : d->was;
+        double pct = d->pct < 0 ? units * usage_rate() : d->pct + (units - d->was) * usage_rate();
+        s_fmt(&s, "%d\t%.2f\t%.4f\n", d->day, units, pct);
+        s_fmt(p, "%s[%d,%.0f,%.2f]", i ? "," : "", d->day, units, pct);
+    }
+    s_cat(p, "]");
+    if (n || had) write_in(g_store, DAYS_FILE, n ? s.p : "", s.n);
+    s_free(&s);
+}
+
+static void hours_add(Str *p, i64 now)
+{
+    double v[HOURS_KEEP] = {0};
+    i64 from = now / HOUR_MS - HOURS_KEEP + 1;
+    for (int i = 0; i < g_nrecs; i++)
+    {
+        i64 k = (i64)g_recs[i].sec * 1000 / HOUR_MS - from;
+        if (k >= 0 && k < HOURS_KEEP && rec_team(&g_recs[i])) v[k] += g_recs[i].units * usage_rate();
+    }
+    s_fmt(p, ",\"hours\":[%I64d", from);
+    for (int i = 0; i < HOURS_KEEP; i++) s_fmt(p, v[i] >= 0.005 ? ",%.2f" : ",0", v[i]);
+    s_cat(p, "]");
 }
 
 static void json_content(Str *body, const char *content)
@@ -2131,7 +2179,9 @@ typedef struct { UINT32 version; void *callback; BOOL noThread, noCodecs; } Gdip
     X(GdipResetPath, (void *)) \
     X(GdipAddPathArc, (void *, float, float, float, float, float, float)) \
     X(GdipAddPathBezier, (void *, float, float, float, float, float, float, float, float)) \
+    X(GdipAddPathLine, (void *, float, float, float, float)) \
     X(GdipClosePathFigure, (void *)) \
+    X(GdipDrawPath, (void *, void *, void *)) \
     X(GdipFillPath, (void *, void *, void *)) \
     X(GdipFillRectangle, (void *, void *, float, float, float, float)) \
     X(GdipSetClipPath, (void *, void *, INT)) \
@@ -2778,11 +2828,23 @@ static int push_main(const char *cmd)
     while (payload.n && payload.p[payload.n - 1] != '}') payload.n--;
     if (payload.n) payload.n--;
     payload.p[payload.n] = 0;
+    char *weekly = strstr(payload.p, ",\"weekly\":");
+    if (weekly && g_has_rate && g_rate_at >= cs && g_rate_at > (i64)j_get_num(weekly + 1, "weeklyAt"))
+    {
+        payload.n = weekly - payload.p;
+        *weekly = 0;
+        s_fmt(&payload, ",\"weekly\":%g,\"weeklyAt\":%I64d", g_weekly, g_rate_at);
+    }
     int plan = g_plan_at >= cs && plan_in_week(g_plan_start, cs);
     s_fmt(&payload, ",\"pct\":%.4f,\"est\":%.4f,\"asOf\":%I64d,\"chat\":%.4f,\"bg\":%.4f,\"planAt\":%I64d", pct, est, asof, plan ? g_chat : 0.0, plan ? g_bg : 0.0, plan ? g_plan_at : 0);
     if (plan) s_fmt(&payload, ",\"dive\":%.4f,\"sorted\":%.4f", g_dive, g_sorted);
     if (g_srv_team_at) s_fmt(&payload, ",\"tickets\":%d,\"ticketsAt\":%I64d", g_tickets, g_srv_team_at);
     if (g_alloc >= 0) s_fmt(&payload, ",\"alloc\":%.2f", g_alloc);
+    if (solo())
+    {
+        days_add(&payload);
+        hours_add(&payload, now);
+    }
     s_cat(&payload, ",\"ver\":\"" VERSION "\"}");
     if (!solo() && !net_init()) { log_to(L"push.log", "network init failed"); return 1; }
     const char *err = solo() ? solo_view(payload.p, end, window, now) : push(payload.p);

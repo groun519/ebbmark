@@ -164,17 +164,19 @@ static const char *invite_admit(const char *join)
     return why;
 }
 
-static int invite_answer(const Relay *r, const Note *join, i64 until)
+static int invite_answer(const Relay *r, const Note *join, const Invite *v)
 {
     char id[40];
     Str b = {0};
     take_text(join->text.p, "id", id, sizeof id);
     if (!id_ok(id) || note_reply(id)) return 0;
     const char *why = "late";
-    if (join->at <= until + 60000)
+    if (join->at <= v->until + 60000)
     {
         HANDLE m = share_lock();
+        Invite last;
         if (!m) return 0;
+        if (!invite_load(&last) || strcmp(last.code, v->code) != 0) { share_unlock(m); return 0; }
         why = google_access() ? "fail" : invite_admit(join->text.p);
         share_unlock(m);
     }
@@ -200,7 +202,7 @@ static int invite_begin(const Invite *v, char *card)
 
 static int invite_main(void)
 {
-    HANDLE mutex = CreateMutexW(NULL, TRUE, INVITE_MUTEX), wake = CreateEventW(NULL, FALSE, FALSE, INVITE_EVENT);
+    HANDLE mutex = CreateMutexW(NULL, TRUE, INVITE_MUTEX), wake = CreateEventW(NULL, FALSE, FALSE, INVITE_EVENT), quit = CreateEventW(NULL, TRUE, FALSE, QUIT_EVENT);
     if (!mutex || GetLastError() == ERROR_ALREADY_EXISTS)
         if (WaitForSingleObject(mutex, 0) != WAIT_OBJECT_0) return 0;
     Invite now, was;
@@ -230,7 +232,7 @@ static int invite_main(void)
         }
         if (card[0] && (read = relay_read(&r)))
             for (int i = 0; i < g_nnotes; i++)
-                if (strcmp(g_notes[i].type, "join") == 0) invite_answer(&r, &g_notes[i], now.until);
+                if (strcmp(g_notes[i].type, "join") == 0) invite_answer(&r, &g_notes[i], &now);
         i64 over = now_ms() - now.until;
         if ((over > 60000 && read) || over > RELAY_KEEP_MS)
         {
@@ -238,7 +240,8 @@ static int invite_main(void)
             if (invite_load(&last) && strcmp(last.code, now.code) == 0 && last.until == now.until) data_delete(INVITE_FILE);
             return 0;
         }
-        WaitForSingleObject(wake, over > 60000 ? 60000 : turn < 50 ? 5000 : 10000);
+        HANDLE either[] = {quit, wake};
+        if (WaitForMultipleObjects(2, either, FALSE, over > 60000 ? 60000 : turn < 50 ? 5000 : 10000) == WAIT_OBJECT_0) return 0;
     }
 }
 

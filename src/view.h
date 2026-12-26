@@ -30,7 +30,7 @@ static void view_text(Str *s, const char *z)
 static int write_view(const Person *pp, int np, const Acc *acc, i64 cycle_end, i64 window, i64 now, const Update *u)
 {
     Str s = {0};
-    s_fmt(&s, "V\t%I64d\t%I64d\t%I64d\t%.4f\t%.4f\t%.4f\t%.4f\t%.4f\t%d\n", now, cycle_end, window, acc->weekly, acc->plan_at ? acc->chat : -1.0, acc->bg, acc->dive, acc->plan_at ? acc->sorted : 0.0, acc->tickets);
+    s_fmt(&s, "V\t%I64d\t%I64d\t%I64d\t%.4f\t%.4f\t%.4f\t%.4f\t%.4f\t%d\t%I64d\n", now, cycle_end, window, acc->weekly, acc->plan_at ? acc->chat : -1.0, acc->bg, acc->dive, acc->plan_at ? acc->sorted : 0.0, acc->tickets, g_srv_before_reset);
     if (u && u->ver.n)
     {
         s_cat(&s, "U\t");
@@ -54,6 +54,39 @@ static int write_view(const Person *pp, int np, const Acc *acc, i64 cycle_end, i
     return ok;
 }
 
+static double stat_value(double v) { return v > 0 && v < 1000 ? v : 0; }
+
+static void stats_add(Str *s, const char *obj, const Person *pp, int np)
+{
+    Str name = {0};
+    const char *end, *days = j_get_raw(obj, "days", &end), *hours = j_get_raw(obj, "hours", &end), *it = days, *e;
+    if (!j_get_str(obj, "name", &name) || !name.n) { s_free(&name); return; }
+    char cut[sizeof pp->name];
+    lstrcpynA(cut, name.p, sizeof cut);
+    int k = 0, n = 0;
+    while (k < np && _stricmp(pp[k].name, cut) != 0) k++;
+    s_cat(s, "P\t");
+    view_text(s, k < np ? pp[k].name : cut);
+    s_fmt(s, "\t%u\n", (unsigned)(k < np ? pp[k].color : C_MUTED));
+    while (days && *days == '[' && n < DAYS_KEEP && arr_next(&it, &e))
+    {
+        double v[3] = {0, 0, -1};
+        const char *in = e, *x;
+        for (int i = 0; i < 3 && *e == '[' && arr_next(&in, &x); i++) v[i] = strtod(x, NULL);
+        if (v[0] < 20000101 || v[0] > 21000101) continue;
+        s_fmt(s, "D\t%d\t%.2f\n", (int)v[0], stat_value(v[2] < 0 ? v[1] * usage_rate() : v[2]));
+        n++;
+    }
+    it = hours;
+    if (hours && *hours == '[' && arr_next(&it, &e))
+    {
+        s_fmt(s, "H\t%I64d", _atoi64(e));
+        for (n = 0; n < HOURS_KEEP && arr_next(&it, &e); n++) s_fmt(s, "\t%.2f", stat_value(strtod(e, NULL)));
+        s_cat(s, "\n");
+    }
+    s_free(&name);
+}
+
 static int signal_event(const wchar_t *name)
 {
     HANDLE ev = OpenEventW(EVENT_MODIFY_STATE, FALSE, name);
@@ -66,6 +99,8 @@ static int signal_event(const wchar_t *name)
 static int ask_refresh(void) { return signal_event(REFRESH_EVENT); }
 
 #include "google.h"
+
+static int report_shown(const Report *r, i64 now) { return r->text.n && r->keep && strcmp(r->mid, g_mid) != 0 && now - r->at < REPORT_KEEP_MS; }
 
 static const char *solo_view(const char *payload, i64 cycle_end, i64 window, i64 now)
 {
@@ -81,7 +116,7 @@ static const char *solo_view(const char *payload, i64 cycle_end, i64 window, i64
         Str ver = {0};
         for (int i = 0; i < g_nreports; i++)
         {
-            if (!g_reports[i].text.n || !g_reports[i].keep || strcmp(g_reports[i].mid, g_mid) == 0 || now - g_reports[i].at >= REPORT_KEEP_MS) continue;
+            if (!report_shown(&g_reports[i], now)) continue;
             add_member(&pp, &np, g_reports[i].text.p, cycle_end, &acc);
             if (j_get_str(g_reports[i].text.p, "ver", &ver)) update_hint(ver.p);
         }
@@ -90,6 +125,12 @@ static const char *solo_view(const char *payload, i64 cycle_end, i64 window, i64
     rank_people(pp, np, "{}");
     Update u;
     memset(&u, 0, sizeof u);
+    Str stats = {0};
+    stats_add(&stats, payload, pp, np);
+    for (int i = 0; i < g_nreports; i++)
+        if (report_shown(&g_reports[i], now)) stats_add(&stats, g_reports[i].text.p, pp, np);
+    write_in(g_store, STATS_FILE, stats.p, stats.n);
+    s_free(&stats);
     int ok = write_view(pp, np, &acc, cycle_end, window, now, update_known(&u) ? &u : NULL);
     free(pp);
     return ok ? err : "view write failed";

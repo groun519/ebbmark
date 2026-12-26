@@ -138,7 +138,7 @@ static int news_live(int kind)
 {
     i64 now = now_ms();
     if (!g_news_on || g_news.kind != kind || now - g_news.at >= NEWS_KEEP_MS || now >= g_view.cycle_end) return 0;
-    if (g_news.since < g_view.cycle_end - g_view.window) return 0;
+    if (g_news.since < (g_view.before_reset || g_news.until ? g_view.before_reset : g_view.cycle_end - g_view.window)) return 0;
     return g_news.until ? g_news.until > now && g_news.until < g_view.cycle_end : kind == NEWS_PLAN;
 }
 

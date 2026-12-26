@@ -724,7 +724,7 @@ static void room_action(int act, int arg)
     if (act == ACT_KICK)
     {
         sprintf(title, TR("%.60s 내보내기", "Remove %.60s"), name);
-        dialog_open(act, arg, m->card, title, TR("파티에서 빠지고 서로 볼 수 없음", "They leave the party and no longer see it"), TR("내보내기", "Remove"), 1);
+        dialog_open(act, arg, m->card, title, invite_on() ? TR("파티에서 빠지고 서로 볼 수 없음\n열린 초대 코드도 닫힘", "They leave the party and no longer see it\nThe open invite code is closed too") : TR("파티에서 빠지고 서로 볼 수 없음", "They leave the party and no longer see it"), TR("내보내기", "Remove"), 1);
     }
     else if (act == ACT_GIVE)
     {
@@ -748,7 +748,7 @@ static void dialog_end(int yes)
     if (!yes) return;
     switch (d.act)
     {
-    case ACT_KICK: party_do("kick", d.key); break;
+    case ACT_KICK: if (invite_on()) invite_stop(); party_do("kick", d.key); break;
     case ACT_GIVE: party_do("give", d.key); break;
     case ACT_LEAVE: if (invite_on()) invite_stop(); party_do("leave", ""); break;
     case ACT_DROP: drop_account(d.key); break;
