@@ -138,13 +138,13 @@ static void notes_show(HWND owner, int kind)
     measure(paint_note, &w, &h);
     g_note_at.x = owner == g_set ? (r.left + r.right - w) / 2 : r.left + (int)(14 * g_scale);
     g_note_at.y = owner == g_set ? r.bottom - (int)(32 * g_scale) - h : r.top - h - (int)(6 * g_scale);
-    if (g_note_at.y < wa.top) g_note_at.y = r.top + (int)((kind == NOTE_PACE ? 128 : 40) * g_scale);
+    if (g_note_at.y < wa.top) g_note_at.y = r.top + (int)((kind == NOTE_BURST ? 162 : kind == NOTE_PACE ? 128 : 40) * g_scale);
     present(g_note, paint_note);
     SetWindowPos(g_note, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
     SetTimer(g_tray, NOTE_TIMER, 100, NULL);
 }
 
-static int shows_notes(const Hit *h) { return h && (h->act == ACT_NOTES || h->act == ACT_INSTALL || h->arg == NOTE_PACE) && (h->arg != NOTE_PACE || h->act == ACT_PACE || h->act == ACT_NEWS); }
+static int shows_notes(const Hit *h) { return h && (h->act == ACT_NOTES || h->act == ACT_INSTALL || h->act == ACT_PACE || (h->act == ACT_NEWS && h->arg == NOTE_PACE)); }
 
 static void notes_step(void)
 {
@@ -667,6 +667,7 @@ static void do_action(int act, int arg)
         return;
     case ACT_YES:
     case ACT_NO: dialog_end(act == ACT_YES); return;
+    case ACT_BURST: g_show = arg ? g_show | BURST_ONE : g_show & ~BURST_ONE; ui_save(); InvalidateRect(g_set, NULL, FALSE); break;
     case ACT_BAR: g_show = arg ? g_show | SHOW_MINE : g_show & ~SHOW_MINE; ui_save(); InvalidateRect(g_set, NULL, FALSE); break;
     case ACT_CODE_COPY:
     case ACT_ASK_GO:

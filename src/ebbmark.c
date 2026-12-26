@@ -564,7 +564,8 @@ static double g_weekly, g_window_min, g_resets;
 static int g_has_rate;
 
 #define RESET_TOL 120u
-typedef struct { unsigned reset; int votes, team; i64 first, at; double used, win; } Cyc;
+typedef struct { i64 at; double used, win; unsigned reset; } Burst;
+typedef struct { unsigned reset; int votes, team; i64 first, at; double used, win; Burst burst; } Cyc;
 static Cyc g_cyc[32];
 static int g_ncyc;
 static unsigned g_team;
@@ -592,6 +593,7 @@ static Cyc *cyc_find(unsigned reset, int create)
 static unsigned g_srv_team;
 static i64 g_srv_team_at;
 static double g_srv_used, g_srv_win;
+static Burst g_burst, g_srv_burst;
 static i64 g_srv_before_reset;
 static int g_tickets;
 
@@ -607,6 +609,7 @@ static void choose_team(i64 now)
     {
         srv = cyc_find(g_srv_team, 1);
         if (g_srv_team_at > srv->at) { srv->at = g_srv_team_at; srv->used = g_srv_used; srv->win = g_srv_win; }
+        if (g_srv_burst.at > srv->burst.at) srv->burst = g_srv_burst;
         i64 start = (i64)g_srv_team * 1000 - (i64)(g_srv_win * 60000.0);
         if (!srv->first || start < srv->first) srv->first = start;
     }
@@ -637,6 +640,7 @@ static void choose_team(i64 now)
     if (!pick && g_team) { pick = cyc_find(g_team, 0); if (pick) pick->team = 1; }
     if (!pick) return;
     g_team = pick->reset;
+    g_burst = pick->burst;
     if (pick->at && pick->win > 0)
     {
         g_rate_at = pick->at;
@@ -725,6 +729,14 @@ static int split(char *line, char **out, int max)
     return n;
 }
 
+static void burst_read(Burst *b, char **f)
+{
+    b->at = _atoi64(f[0]);
+    b->used = strtod(f[1], NULL);
+    b->win = strtod(f[2], NULL);
+    b->reset = (unsigned)strtoul(f[3], NULL, 10);
+}
+
 static void load_state(void)
 {
     wchar_t path[PATH_CAP];
@@ -739,8 +751,8 @@ static void load_state(void)
         {
             char *next = strchr(line, '\n');
             if (next) *next++ = 0;
-            char *f[8];
-            int n = split(line, f, 8);
+            char *f[12];
+            int n = split(line, f, 12);
             if (line[0] == 'F' && n >= 5 && v3)
             {
                 FileState *fs = file_add(f[1], _atoi64(f[2]), _atoi64(f[3]), atoi(f[4]));
@@ -755,6 +767,7 @@ static void load_state(void)
                 c->used = strtod(f[5], NULL);
                 c->win = strtod(f[6], NULL);
                 c->first = _atoi64(f[7]);
+                if (n >= 12) burst_read(&c->burst, f + 8);
             }
             else if (line[0] == 'Z' && n >= 2) g_team = (unsigned)strtoul(f[1], NULL, 10);
             else if (line[0] == 'T' && n >= 3)
@@ -820,7 +833,7 @@ static void save_state(i64 now, i64 keep_from)
     {
         Cyc *c = &g_cyc[i];
         if ((i64)c->reset * 1000 < now - LOOKBACK_MS) continue;
-        s_fmt(&s, "Y\t%u\t%d\t%d\t%I64d\t%.17g\t%.17g\t%I64d\n", c->reset, c->votes, c->team, c->at, c->used, c->win, c->first);
+        s_fmt(&s, "Y\t%u\t%d\t%d\t%I64d\t%.17g\t%.17g\t%I64d\t%I64d\t%g\t%g\t%u\n", c->reset, c->votes, c->team, c->at, c->used, c->win, c->first, c->burst.at, c->burst.used, c->burst.win, c->burst.reset);
     }
     if (g_team) s_fmt(&s, "Z\t%u\n", g_team);
     write_in(g_store, L"state.tsv", s.p, s.n);
@@ -887,6 +900,16 @@ static int handle_line(const char *s, size_t n, FileState *st)
     c->at = at;
     c->used = used;
     c->win = win;
+    const char *o = b == sec ? pri : sec, *oe = b == sec ? pe : se;
+    double span = b == sec ? pw : sw;
+    memset(&c->burst, 0, sizeof c->burst);
+    c->burst.at = at;
+    if (o && span > 0 && span < 1440)
+    {
+        c->burst.used = number_in(o, oe, "used_percent");
+        c->burst.win = span;
+        c->burst.reset = (unsigned)number_in(o, oe, "resets_at");
+    }
     return changed;
 }
 
@@ -1307,7 +1330,8 @@ static void load_team_srv(void)
     wpath(path, g_store, L"server.tsv");
     if (read_file(path, &s))
     {
-        char *z = strstr(s.p, "\nZ\t"), *f[6];
+        char *z = strstr(s.p, "\nZ\t"), *b = strstr(s.p, "\nB\t"), *f[6];
+        if (b) sscanf(b, "\nB\t%I64d\t%lf\t%lf\t%u", &g_srv_burst.at, &g_srv_burst.used, &g_srv_burst.win, &g_srv_burst.reset);
         if (z && split(z + 1, f, 6) >= 5)
         {
             char *nl = strchr(f[4], '\n');
@@ -1676,6 +1700,7 @@ static void load_server(i64 cs)
             else if (line[0] == 'Z' && n >= 5) { g_srv_team = (unsigned)strtoul(f[1], NULL, 10); g_srv_team_at = _atoi64(f[2]); g_srv_used = strtod(f[3], NULL); g_srv_win = strtod(f[4], NULL); g_tickets = n >= 6 ? atoi(f[5]) : 0; g_srv_before_reset = n >= 7 ? _atoi64(f[6]) : 0; }
             else if (line[0] == 'P' && n >= 8) { g_plan_at = _atoi64(f[1]); g_plan_end = _atoi64(f[2]); g_plan_start = _atoi64(f[3]); g_chat = strtod(f[4], NULL); g_bg = strtod(f[5], NULL); g_dive = strtod(f[6], NULL); g_sorted = strtod(f[7], NULL); }
             else if (line[0] == 'P') g_fetched = 0;
+            else if (line[0] == 'B' && n >= 5) burst_read(&g_srv_burst, f + 1);
             else if (line[0] == 'S' && n >= 6)
             {
                 Snap *sn = snap_find(f[1], 1);
@@ -1707,6 +1732,7 @@ static void save_server(i64 cs)
     s_fmt(&s, "C\t%I64d\t%.12g\t%I64d\n", g_srv_cycle, g_k, g_fetched);
     if (g_plan_at) s_fmt(&s, "P\t%I64d\t%I64d\t%I64d\t%.6f\t%.6f\t%.6f\t%.6f\n", g_plan_at, g_plan_end, g_plan_start, g_chat, g_bg, g_dive, g_sorted);
     if (g_srv_team) s_fmt(&s, "Z\t%u\t%I64d\t%.6f\t%.6f\t%d\t%I64d\n", g_srv_team, g_srv_team_at, g_srv_used, g_srv_win, g_tickets, g_srv_before_reset);
+    if (g_srv_burst.at) s_fmt(&s, "B\t%I64d\t%g\t%g\t%u\n", g_srv_burst.at, g_srv_burst.used, g_srv_burst.win, g_srv_burst.reset);
     for (int i = 0; i < g_nsnaps; i++)
     {
         Snap *sn = &g_snaps[i];
@@ -1886,7 +1912,12 @@ static const char *server_sync(i64 cs, i64 window, i64 now)
     st = http_on(conn, "GET", "/backend-api/wham/usage", headers.p, NULL, 0, &out);
     const char *rle, *rl = st == 200 ? j_get_raw(out.p, "rate_limit", &rle) : NULL, *pwe, *pw = rl ? j_get_raw(rl, "primary_window", &pwe) : NULL;
     const char *swe, *sw = rl ? j_get_raw(rl, "secondary_window", &swe) : NULL;
-    if (sw && *sw == '{' && (!pw || *pw != '{' || j_get_num(sw, "limit_window_seconds") > j_get_num(pw, "limit_window_seconds"))) pw = sw;
+    if (sw && *sw == '{' && (!pw || *pw != '{' || j_get_num(sw, "limit_window_seconds") > j_get_num(pw, "limit_window_seconds")))
+    {
+        const char *other = pw;
+        pw = sw;
+        sw = other;
+    }
     if (pw && *pw == '{')
     {
         double reset = j_get_num(pw, "reset_at"), secs = j_get_num(pw, "limit_window_seconds");
@@ -1897,6 +1928,15 @@ static const char *server_sync(i64 cs, i64 window, i64 now)
             g_srv_team_at = now;
             g_srv_used = j_get_num(pw, "used_percent");
             g_srv_win = secs / 60.0;
+            memset(&g_srv_burst, 0, sizeof g_srv_burst);
+            g_srv_burst.at = now;
+            double span = sw && *sw == '{' ? j_get_num(sw, "limit_window_seconds") / 60.0 : 0;
+            if (span > 0 && span < 1440)
+            {
+                g_srv_burst.used = j_get_num(sw, "used_percent");
+                g_srv_burst.win = span;
+                g_srv_burst.reset = (unsigned)j_get_num(sw, "reset_at");
+            }
         }
     }
     const char *te, *tickets = st == 200 ? j_get_raw(out.p, "rate_limit_reset_credits", &te) : NULL;
@@ -2105,9 +2145,9 @@ static const char *code_block(const char *content, const char **end)
 #define MAX_DEV 64
 
 typedef struct { char label[64]; double units, used; } Dev;
-typedef struct { char name[128]; double units, used, est, alloc; i64 updated; Dev dev[MAX_DEV]; int ndev, has_alloc; DWORD color; } Person;
+typedef struct { char name[128]; double units, used, est, alloc, burst; i64 updated; Dev dev[MAX_DEV]; int ndev, has_alloc; DWORD color; } Person;
 typedef struct { char key[256]; char id[64]; } Member;
-typedef struct { double weekly, chat, bg, dive, sorted; i64 weekly_at, plan_at, tickets_at; int tickets; } Acc;
+typedef struct { double weekly, chat, bg, dive, sorted; i64 weekly_at, plan_at, tickets_at; int tickets; Burst burst; } Acc;
 
 static void add_member(Person **pp, int *np, const char *obj, i64 cycle_end, Acc *acc)
 {
@@ -2152,6 +2192,14 @@ static void add_member(Person **pp, int *np, const char *obj, i64 cycle_end, Acc
             acc->bg = j_get_num(obj, "bg");
             acc->dive = j_get_num(obj, "dive");
             acc->sorted = sorted ? strtod(sorted, NULL) : -1;
+        }
+        const char *be, *burst = j_get_raw(obj, "burst", &be), *it = burst, *e;
+        double b[4] = {0};
+        for (int i = 0; burst && *burst == '[' && i < 4 && arr_next(&it, &e); i++) b[i] = strtod(e, NULL);
+        if (b[0] > acc->burst.at && b[1] >= 0 && b[1] <= 1000 && b[2] >= 0 && b[2] < 1440 && b[3] >= 0 && b[3] < 4e9)
+        {
+            Burst got = {(i64)b[0], b[1], b[2], (unsigned)b[3]};
+            acc->burst = got;
         }
         i64 ticket = (i64)j_get_num(obj, "ticketsAt");
         if (ticket > acc->tickets_at) { acc->tickets_at = ticket; acc->tickets = (int)j_get_num(obj, "tickets"); }
@@ -2231,17 +2279,24 @@ static void fill_rect(float x, float y, float w, float h, DWORD c)
     p_GdipFillRectangle(g_gfx, g_brush, x, y, w, h);
 }
 
+#define JOIN_R 1.5f
+
+static void round_path2(float x, float y, float w, float h, float top, float bottom)
+{
+    float a = top * 2, b = bottom * 2;
+    p_GdipResetPath(g_path);
+    p_GdipAddPathArc(g_path, x, y, a, a, 180, 90);
+    p_GdipAddPathArc(g_path, x + w - a, y, a, a, 270, 90);
+    p_GdipAddPathArc(g_path, x + w - b, y + h - b, b, b, 0, 90);
+    p_GdipAddPathArc(g_path, x, y + h - b, b, b, 90, 90);
+    p_GdipClosePathFigure(g_path);
+}
+
 static void round_path(float x, float y, float w, float h, float r)
 {
     if (r * 2 > w) r = w / 2;
     if (r * 2 > h) r = h / 2;
-    float d = r * 2;
-    p_GdipResetPath(g_path);
-    p_GdipAddPathArc(g_path, x, y, d, d, 180, 90);
-    p_GdipAddPathArc(g_path, x + w - d, y, d, d, 270, 90);
-    p_GdipAddPathArc(g_path, x + w - d, y + h - d, d, d, 0, 90);
-    p_GdipAddPathArc(g_path, x, y + h - d, d, d, 90, 90);
-    p_GdipClosePathFigure(g_path);
+    round_path2(x, y, w, h, r, r);
 }
 
 static void fill_round(float x, float y, float w, float h, float r, DWORD c)
@@ -2301,9 +2356,11 @@ static float text_width(const char *s, void *font)
     return box.Width;
 }
 
+static int g_joined;
+
 static void stack_bar(const Person *pp, int np, double chat, double bg, double unk, float x, float by, float tw, float bh, float r)
 {
-    round_path(x, by, tw, bh, r);
+    round_path2(x, by, tw, bh, r, g_joined ? JOIN_R : r);
     p_GdipSetSolidFillColor(g_brush, C_TRACK);
     p_GdipFillPath(g_gfx, g_brush, g_path);
     p_GdipSetClipPath(g_gfx, g_path, 0);
@@ -2792,6 +2849,15 @@ static int server_asked(void)
     return asked;
 }
 
+static double burst_mine(i64 now)
+{
+    double units = 0;
+    i64 from = (i64)g_burst.reset - (i64)(g_burst.win * 60) - 60;
+    for (int i = 0; g_burst.win > 0 && i < g_nrecs; i++)
+        if (g_recs[i].sec >= from && g_recs[i].sec < g_burst.reset && (i64)g_recs[i].sec * 1000 <= now && rec_team(&g_recs[i])) units += g_recs[i].units;
+    return units * usage_rate();
+}
+
 static int push_main(const char *cmd)
 {
     int other = strstr(cmd, "--push ") != NULL;
@@ -2839,6 +2905,7 @@ static int push_main(const char *cmd)
     s_fmt(&payload, ",\"pct\":%.4f,\"est\":%.4f,\"asOf\":%I64d,\"chat\":%.4f,\"bg\":%.4f,\"planAt\":%I64d", pct, est, asof, plan ? g_chat : 0.0, plan ? g_bg : 0.0, plan ? g_plan_at : 0);
     if (plan) s_fmt(&payload, ",\"dive\":%.4f,\"sorted\":%.4f", g_dive, g_sorted);
     if (g_srv_team_at) s_fmt(&payload, ",\"tickets\":%d,\"ticketsAt\":%I64d", g_tickets, g_srv_team_at);
+    if (g_burst.at) s_fmt(&payload, ",\"burst\":[%I64d,%g,%g,%u,%.3f]", g_burst.at, g_burst.used, g_burst.win, g_burst.reset, burst_mine(now));
     if (g_alloc >= 0) s_fmt(&payload, ",\"alloc\":%.2f", g_alloc);
     if (solo())
     {

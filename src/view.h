@@ -30,7 +30,7 @@ static void view_text(Str *s, const char *z)
 static int write_view(const Person *pp, int np, const Acc *acc, i64 cycle_end, i64 window, i64 now, const Update *u)
 {
     Str s = {0};
-    s_fmt(&s, "V\t%I64d\t%I64d\t%I64d\t%.4f\t%.4f\t%.4f\t%.4f\t%.4f\t%d\t%I64d\n", now, cycle_end, window, acc->weekly, acc->plan_at ? acc->chat : -1.0, acc->bg, acc->dive, acc->plan_at ? acc->sorted : 0.0, acc->tickets, g_srv_before_reset);
+    s_fmt(&s, "V\t%I64d\t%I64d\t%I64d\t%.4f\t%.4f\t%.4f\t%.4f\t%.4f\t%d\t%I64d\t%I64d\t%g\t%g\t%u\n", now, cycle_end, window, acc->weekly, acc->plan_at ? acc->chat : -1.0, acc->bg, acc->dive, acc->plan_at ? acc->sorted : 0.0, acc->tickets, g_srv_before_reset, acc->burst.at, acc->burst.used, acc->burst.win, acc->burst.reset);
     if (u && u->ver.n)
     {
         s_cat(&s, "U\t");
@@ -41,7 +41,7 @@ static int write_view(const Person *pp, int np, const Acc *acc, i64 cycle_end, i
     {
         s_cat(&s, "P\t");
         view_text(&s, pp[i].name);
-        s_fmt(&s, "\t%.4f\t%.4f\t%.4f\t%u\n", pp[i].used, pp[i].est, pp[i].has_alloc ? pp[i].alloc : -1.0, (unsigned)pp[i].color);
+        s_fmt(&s, "\t%.4f\t%.4f\t%.4f\t%u\t%.4f\n", pp[i].used, pp[i].est, pp[i].has_alloc ? pp[i].alloc : -1.0, (unsigned)pp[i].color, pp[i].burst);
         for (int d = 0; d < pp[i].ndev; d++)
         {
             s_cat(&s, "D\t");
@@ -102,6 +102,33 @@ static int ask_refresh(void) { return signal_event(REFRESH_EVENT); }
 
 static int report_shown(const Report *r, i64 now) { return r->text.n && r->keep && strcmp(r->mid, g_mid) != 0 && now - r->at < REPORT_KEEP_MS; }
 
+static void burst_split(const char *obj, Person *pp, int np, const Burst *b)
+{
+    Str name = {0};
+    int k = 0;
+    if (b->win > 0 && j_get_str(obj, "name", &name))
+        while (k < np && _stricmp(pp[k].name, name.p) != 0) k++;
+    else k = np;
+    s_free(&name);
+    if (k == np) return;
+    const char *end, *mine = j_get_raw(obj, "burst", &end), *hours = j_get_raw(obj, "hours", &end), *it = mine, *e;
+    double v[5] = {0}, start = b->reset - b->win * 60;
+    if (mine && *mine == '[')
+    {
+        for (int i = 0; i < 5 && arr_next(&it, &e); i++) v[i] = strtod(e, NULL);
+        if (fabs(v[3] - b->reset) <= 120) pp[k].burst += stat_value(v[4]);
+        return;
+    }
+    it = hours;
+    if (!hours || *hours != '[' || !arr_next(&it, &e)) return;
+    double hour = strtod(e, NULL);
+    for (int i = 0; i < HOURS_KEEP && arr_next(&it, &e); i++, hour++)
+    {
+        double part = hour + 1 - start / 3600;
+        if (part > 0) pp[k].burst += stat_value(strtod(e, NULL)) * (part < 1 ? part : 1);
+    }
+}
+
 static const char *solo_view(const char *payload, i64 cycle_end, i64 window, i64 now)
 {
     Person *pp = NULL;
@@ -127,8 +154,13 @@ static const char *solo_view(const char *payload, i64 cycle_end, i64 window, i64
     memset(&u, 0, sizeof u);
     Str stats = {0};
     stats_add(&stats, payload, pp, np);
+    burst_split(payload, pp, np, &acc.burst);
     for (int i = 0; i < g_nreports; i++)
-        if (report_shown(&g_reports[i], now)) stats_add(&stats, g_reports[i].text.p, pp, np);
+    {
+        if (!report_shown(&g_reports[i], now)) continue;
+        stats_add(&stats, g_reports[i].text.p, pp, np);
+        burst_split(g_reports[i].text.p, pp, np, &acc.burst);
+    }
     write_in(g_store, STATS_FILE, stats.p, stats.n);
     s_free(&stats);
     int ok = write_view(pp, np, &acc, cycle_end, window, now, update_known(&u) ? &u : NULL);

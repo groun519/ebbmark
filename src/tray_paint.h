@@ -23,14 +23,14 @@
 #define WHO_SHOWN -2
 #define MAX_HITS 64
 
-enum { ACT_NONE, ACT_REFRESH, ACT_PIN, ACT_SAVE, ACT_BACK, ACT_CHIP, ACT_SHOW, ACT_WHO, ACT_FREE, ACT_SHAPE, ACT_LANG, ACT_SETTINGS, ACT_NOTES, ACT_INSTALL, ACT_PERSON, ACT_OTHER, ACT_OPEN, ACT_EXIT, ACT_ADD_ACCOUNT, ACT_GOOGLE, ACT_GOOGLE_LOGIN, ACT_GOOGLE_LOGOUT, ACT_LOGIN, ACT_TAB, ACT_ADD, ACT_DROP, ACT_CODE_COPY, ACT_ASK_GO, ACT_KICK, ACT_LEAVE, ACT_GIVE, ACT_KEEP, ACT_INVITE, ACT_INVITE_MORE, ACT_INVITE_END, ACT_JOIN_MORE, ACT_JOIN_END, ACT_YES, ACT_NO, ACT_BAR, ACT_NEWS, ACT_NEWS_ON, ACT_PACE, ACT_STATS };
-enum { SHOW_TOTAL = 1, SHOW_RESET = 2, SHOW_BAR = 4, SHOW_ME = 8, SHOW_OTHERS = 16, SHOW_RUNOUT = 32, SHOW_MINE = 64 };
+enum { ACT_NONE, ACT_REFRESH, ACT_PIN, ACT_SAVE, ACT_BACK, ACT_CHIP, ACT_SHOW, ACT_WHO, ACT_FREE, ACT_SHAPE, ACT_LANG, ACT_SETTINGS, ACT_NOTES, ACT_INSTALL, ACT_PERSON, ACT_OTHER, ACT_OPEN, ACT_EXIT, ACT_ADD_ACCOUNT, ACT_GOOGLE, ACT_GOOGLE_LOGIN, ACT_GOOGLE_LOGOUT, ACT_LOGIN, ACT_TAB, ACT_ADD, ACT_DROP, ACT_CODE_COPY, ACT_ASK_GO, ACT_KICK, ACT_LEAVE, ACT_GIVE, ACT_KEEP, ACT_INVITE, ACT_INVITE_MORE, ACT_INVITE_END, ACT_JOIN_MORE, ACT_JOIN_END, ACT_YES, ACT_NO, ACT_BAR, ACT_NEWS, ACT_NEWS_ON, ACT_PACE, ACT_STATS, ACT_BURST };
+enum { SHOW_TOTAL = 1, SHOW_RESET = 2, SHOW_BAR = 4, SHOW_ME = 8, SHOW_OTHERS = 16, SHOW_RUNOUT = 32, SHOW_MINE = 64, HIDE_BURST = 128, BURST_ONE = 256 };
 enum { WHO_HIDE, WHO_DOT, WHO_BAR };
-enum { NOTE_UPDATE, NOTE_FRESH, NOTE_VERSION, NOTE_PACE };
+enum { NOTE_UPDATE, NOTE_FRESH, NOTE_VERSION, NOTE_PACE, NOTE_BURST };
 enum { UPD_IDLE, UPD_INSTALLING, UPD_FAILED };
 
 typedef struct { float x, y, w, h; int act, arg; } Hit;
-typedef struct { i64 at, cycle_end, window, before_reset; double weekly, chat, bg, dive, sorted; int tickets; char ver[16]; int np; Person *pp; } View;
+typedef struct { i64 at, cycle_end, window, before_reset; double weekly, chat, bg, dive, sorted; int tickets; char ver[16]; int np; Person *pp; Burst burst; } View;
 
 typedef struct { int mode; char name[128]; } Who;
 typedef enum { ROW_PERSON, ROW_DEVICE, ROW_OTHER, ROW_CHAT, ROW_DIVE, ROW_BACKGROUND, ROW_PENDING, ROW_UNKNOWN } RowKind;
@@ -70,10 +70,10 @@ static int view_load(void)
     memset(&g_view, 0, sizeof g_view);
     for (char *line = s.p; line && *line;)
     {
-        char *nl = strchr(line, '\n'), *f[11];
+        char *nl = strchr(line, '\n'), *f[15];
         if (nl) *nl = 0;
         char kind = line[0];
-        int n = split(line, f, 11);
+        int n = split(line, f, 15);
         if (kind == 'V' && n >= 7)
         {
             g_view.at = _atoi64(f[1]);
@@ -86,6 +86,7 @@ static int view_load(void)
             g_view.sorted = n >= 9 ? strtod(f[8], NULL) : -1;
             g_view.tickets = n >= 10 ? atoi(f[9]) : 0;
             g_view.before_reset = n >= 11 ? _atoi64(f[10]) : 0;
+            if (n >= 15) burst_read(&g_view.burst, f + 11);
         }
         else if (kind == 'U' && n >= 2) lstrcpynA(g_view.ver, f[1], sizeof g_view.ver);
         else if (kind == 'P' && n >= 6)
@@ -99,6 +100,7 @@ static int view_load(void)
             p->alloc = strtod(f[4], NULL);
             p->has_alloc = p->alloc >= 0;
             p->color = (DWORD)strtoul(f[5], NULL, 10);
+            p->burst = n >= 7 ? strtod(f[6], NULL) : 0;
         }
         else if (kind == 'D' && n >= 3 && g_view.np)
         {
@@ -523,6 +525,74 @@ static void paint_news(float x, float y)
     news_icon(x, y - 2, text_width(t, f_small), 19);
 }
 
+static int burst_known(void) { return g_view.at && g_view.burst.win > 0; }
+
+static double burst_used(void)
+{
+    if ((i64)g_view.burst.reset * 1000 <= now_ms()) return 0;
+    return g_view.burst.used > 100 ? 100 : g_view.burst.used;
+}
+
+static const char *burst_name(char *out)
+{
+    int min = (int)(g_view.burst.win + 0.5);
+    if (min % 60) sprintf(out, TR("%d분", "%dm"), min);
+    else sprintf(out, TR("%d시간", "%dh"), min / 60);
+    return out;
+}
+
+static DWORD burst_ink(DWORD calm) { return burst_used() >= 80 ? C_WARN : calm; }
+
+static const char *burst_left(char *out)
+{
+    int min = (int)(((i64)g_view.burst.reset * 1000 - now_ms() + 59999) / 60000), h = min / 60;
+    *out = 0;
+    if (burst_used() <= 0) return out;
+    if (h) sprintf(out, TR("%d시간", "%dh"), h);
+    if (h && min % 60) strcat(out, " ");
+    if (min % 60) sprintf(out + strlen(out), TR("%d분", "%dm"), min % 60);
+    return out;
+}
+
+static double burst_sum(void)
+{
+    double sum = 0;
+    for (int i = 0; i < g_view.np; i++) sum += g_view.pp[i].burst;
+    return sum;
+}
+
+static void burst_bar(float x, float y, float w, float h, float r, int joined, int one)
+{
+    double sum = burst_sum(), used = burst_used();
+    round_path2(x, y, w, h, joined ? JOIN_R : r, r);
+    p_GdipSetSolidFillColor(g_brush, C_TRACK);
+    p_GdipFillPath(g_gfx, g_brush, g_path);
+    p_GdipSetClipPath(g_gfx, g_path, 0);
+    if (one || sum <= 0) fill_rect(x, y, (float)(w * used / 100), h, C_CHAT);
+    for (int i = 0; !one && sum > 0 && i < g_view.np; i++)
+    {
+        float part = (float)(w * used / 100 * g_view.pp[i].burst / sum);
+        fill_rect(x, y, part > 4 ? part - 2 : part, h, g_view.pp[i].color);
+        x += part;
+    }
+    p_GdipResetClip(g_gfx);
+}
+
+static float burst_line(float x, float y, float w)
+{
+    char name[24], num[16], left[32], t[64];
+    float nw = text_width(burst_name(name), f_small);
+    sprintf(num, "%.0f%%", 100 - burst_used());
+    draw_text(name, f_small, burst_ink(C_TEXT3), x - 2, y, nw + 8, 16, 0);
+    draw_text(num, f_small, burst_ink(C_TEXT1), x + nw + 1, y, 50, 16, 0);
+    if (*burst_left(left))
+    {
+        sprintf(t, TR("%s 뒤 초기화", "Resets in %s"), left);
+        draw_text(t, f_small, burst_ink(C_TEXT3), x + w - 158, y, 160, 16, 2);
+    }
+    return y + 16;
+}
+
 static float paint_full(float H)
 {
     char t[256], when[32];
@@ -569,9 +639,18 @@ static float paint_full(float H)
     }
     y += 8;
     double unk = view_unknown();
+    g_joined = burst_known();
     stack_bar(g_view.pp, g_view.np, g_view.chat, g_view.bg, unk, L, y, W, 26, 6);
+    g_joined = 0;
     time_mark(L, W, y, 26, 4);
-    add_hit(L, y - 4, W, 34, ACT_PACE, NOTE_PACE);
+    add_hit(L, y - 4, W, burst_known() ? 32 : 34, ACT_PACE, NOTE_PACE);
+    if (burst_known())
+    {
+        burst_bar(L, y + 28, W, 11, 6, 1, 0);
+        burst_line(L, y + 42, W);
+        add_hit(L, y + 28, W, 32, ACT_PACE, NOTE_BURST);
+        y += 30;
+    }
     y += 32;
     int any_est = 0;
     for (int i = 0; i < g_view.np; i++) any_est |= g_view.pp[i].est >= 0.05;
@@ -629,10 +708,12 @@ static int people_cut(void)
     return n > MINI_WHO ? n - MINI_WHO : 0;
 }
 
+static int mini_burst(void) { return burst_known() && !(g_show & HIDE_BURST); }
+
 static int mini_empty(void)
 {
     int who[MAX_WHO];
-    return !(g_show & (SHOW_TOTAL | SHOW_RESET | SHOW_BAR)) && !people(WHO_DOT, who) && !people(WHO_BAR, who);
+    return !mini_burst() && !(g_show & (SHOW_TOTAL | SHOW_RESET | SHOW_BAR)) && !people(WHO_DOT, who) && !people(WHO_BAR, who);
 }
 
 static void total_bar(float x, float y, float w, float h)
@@ -704,7 +785,7 @@ static void turn_back(float x, float y)
 static float tall_width(void)
 {
     int who[MAX_WHO], n = people(WHO_BAR, who);
-    float nw, vw, width = 40 + n * 13;
+    float nw, vw, width = 40 + n * 13 + (mini_burst() ? 11 : 0);
     if (width < TALL_W) width = TALL_W;
     n = people(WHO_SHOWN, who);
     widest(who, n, &nw, &vw);
@@ -734,21 +815,32 @@ static float paint_tall(float H)
         update_dot((g_paint_w + text_width(t, f_name)) / 2 + 1, y + 7);
         y = center(t, f_name, C_TEXT1, y, 21);
     }
-    if (shows(SHOW_BAR) || nb)
+    if (shows(SHOW_BAR) || nb || mini_burst())
     {
-        float wide = shows(SHOW_BAR) ? 16 : 0, group = nb ? (wide ? wide + 8 : 0) + nb * 13 - 6 : wide, off = 0;
+        float slim = mini_burst() ? 7 : 0, wide = (shows(SHOW_BAR) ? 16 : 0) + (slim && shows(SHOW_BAR) ? 2 : 0) + slim, group = nb ? (wide ? wide + 8 : 0) + nb * 13 - 6 : wide, off = 0;
         float x = (g_paint_w - group) / 2;
         y += 5;
         turn(x, y + TALL_BAR);
-        if (wide)
+        if (shows(SHOW_BAR))
         {
-            total_bar(0, 0, TALL_BAR, wide);
-            time_mark(0, TALL_BAR, 0, wide, 3);
-            off = wide + 8;
+            g_joined = slim > 0;
+            total_bar(0, 0, TALL_BAR, 16);
+            g_joined = 0;
+            time_mark(0, TALL_BAR, 0, 16, 3);
         }
+        if (slim) burst_bar(0, wide - slim, TALL_BAR, slim, 3.5f, shows(SHOW_BAR), g_show & BURST_ONE);
+        if (wide) off = wide + 8;
         for (int k = 0; k < nb; k++) person_bar(&g_view.pp[bars[k]], 0, off + k * 13, TALL_BAR, 7);
         turn_back(x, y + TALL_BAR);
         y += TALL_BAR + 7;
+    }
+    if (mini_burst())
+    {
+        y = center(burst_name(t), f_small, burst_ink(C_TEXT3), y, 15);
+        sprintf(t, "%.0f%%", 100 - burst_used());
+        y = center(t, f_small, burst_ink(C_TEXT1), y, 15);
+        if (*burst_left(t)) y = center(t, f_small, burst_ink(C_TEXT3), y, 15);
+        y += 5;
     }
     if (n == 1)
     {
@@ -834,9 +926,16 @@ static float paint_mini(float H)
     if (shows(SHOW_BAR))
     {
         y += 3;
+        g_joined = mini_burst();
         total_bar(L, y, W, 12);
+        g_joined = 0;
         time_mark(L, W, y, 12, 2);
-        y += 18;
+        y += mini_burst() ? 14 : 18;
+    }
+    if (mini_burst())
+    {
+        burst_bar(L, y, W, 7, 4, shows(SHOW_BAR), g_show & BURST_ONE);
+        y = burst_line(L, y + 9, W) + 5;
     }
     int bars[MAX_WHO], dots[MAX_WHO], nb = people(WHO_BAR, bars), nd = people(WHO_DOT, dots);
     float name_w, value_w;

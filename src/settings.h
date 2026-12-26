@@ -2,7 +2,8 @@
 #define ICON_CHECK "\xEE\x9C\xBE"
 #define Y_SHOW 294
 #define Y_BAR 350
-#define Y_WHO 380
+#define Y_BURST 376
+#define Y_WHO (380 + (burst_known() ? 26 : 0))
 #define Y_SHAPE (Y_WHO + 4 + 26 * who_rows())
 #define Y_FREE (Y_SHAPE + 30)
 #define Y_LANG (Y_SHAPE + 68)
@@ -28,7 +29,7 @@ static void *f_check;
 
 static int who_rows(void)
 {
-    int fit = (int)((g_room - 582) / 26);
+    int fit = (int)((g_room - 202 - Y_WHO) / 26);
     if (fit > 6) fit = 6;
     if (fit < 1) fit = 1;
     return g_view.np < fit ? g_view.np : fit;
@@ -161,6 +162,14 @@ static void paint_settings(void)
     const char *bars[] = {TR("모두", "Everyone"), TR("나만", "Only me")};
     paint_show(L, Y_BAR, TR("전체 막대", "Total bar"), SHOW_BAR);
     paint_choice(Y_BAR, "", bars, 2, (g_show & SHOW_MINE) != 0, ACT_BAR);
+    if (burst_known())
+    {
+        const char *kinds[] = {TR("사람별", "By person"), TR("한 색", "One color")};
+        char name[24], label[40];
+        sprintf(label, TR("%s 막대", "%s bar"), burst_name(name));
+        paint_check(L, Y_BURST, label, !(g_show & HIDE_BURST), ACT_SHOW, HIDE_BURST);
+        paint_choice(Y_BURST, "", kinds, 2, (g_show & BURST_ONE) != 0, ACT_BURST);
+    }
     int who[MAX_WHO], n = people(WHO_ALL, who), rows = who_rows();
     if (g_who_first > n - rows) g_who_first = n - rows;
     for (int k = 0; k < rows; k++) paint_who(Y_WHO + 26 * k, who[g_who_first + k]);

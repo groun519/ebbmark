@@ -45,7 +45,7 @@ A crown marks the leader. The leader can remove friends or hand the crown to som
 
 Codex must be installed on the PC. The app is not code-signed, so Windows may show "Windows protected your PC". Press **More info → Run anyway**.
 
-Only the weekly limit is shown. Plans with a separate 5-hour limit, such as Plus, show weekly usage but not the 5-hour limit.
+Plans with a separate 5-hour limit, such as Plus, also show a 5-hour bar under the weekly one. The split by person is an estimate.
 
 ## Where does my data go?
 
