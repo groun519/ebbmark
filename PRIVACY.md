@@ -1,6 +1,6 @@
 # 개인정보 처리방침
 
-[English](#english) · 시행일: 2026-12-26 · 1.9.2 버전 기준
+[English](#english) · 시행일: 2026-12-26 · 1.9.3 버전 기준
 
 Ebbmark는 내 PC에서만 돌아가는 앱. 개발자가 운영하는 서버가 없고, 개발자는 어떤 정보도 받거나 볼 수 없음. 광고와 이용 통계 수집 없음.
 
@@ -53,7 +53,7 @@ Ebbmark는 내 PC에서만 돌아가는 앱. 개발자가 운영하는 서버가
 
 # Privacy Policy
 
-Effective date: 2026-12-26 · Applies to version 1.9.2
+Effective date: 2026-12-26 · Applies to version 1.9.3
 
 Ebbmark runs only on your own PC. The developer operates no server and cannot receive or see any of your data. There are no ads and no analytics.
 

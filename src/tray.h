@@ -816,12 +816,15 @@ static const Hit *hit_at(int px, int py)
     return NULL;
 }
 
+static int is_page(HWND win) { return win && (win == g_set || win == g_stats); }
+
 static void slide_step(void)
 {
     double t = (double)(GetTickCount() - g_slide_start) / SLIDE_MS;
     if (t >= 1)
     {
         KillTimer(g_slide_win, SLIDE_TIMER);
+        if (is_page(g_slide_win)) SetWindowPos(g_slide_win, NULL, g_slide_to.x, g_slide_to.y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
         g_moving = 0;
         redraw();
         return;
@@ -899,11 +902,11 @@ static void show_ghost(HWND win, const RECT *wa, int w, int h, int *shown)
 static void track(HWND win, POINT p, double vx, double vy, int *ghost)
 {
     RECT r, wa;
-    if (win == g_full && g_free) return;
+    if ((win == g_full || is_page(win)) && g_free) return;
     GetWindowRect(win, &r);
     int w = r.right - r.left, h = r.bottom - r.top;
     area_at(p.x, p.y, &wa);
-    if (win == g_full)
+    if (win == g_full || is_page(win))
     {
         g_other_w = w;
         g_other_h = h;
@@ -939,6 +942,7 @@ static int drag(HWND win, UINT msg)
     GetCursorPos(&p);
     GetWindowRect(win, &r);
     DWORD now = GetTickCount();
+    if (msg != WM_CAPTURECHANGED && GetCapture() != win) down = 0;
     if (msg == WM_LBUTTONDOWN)
     {
         KillTimer(win, SLIDE_TIMER);
@@ -964,7 +968,8 @@ static int drag(HWND win, UINT msg)
             blocked = 1;
             return 1;
         }
-        moved = g_moving = 1;
+        moved = 1;
+        g_moving = !is_page(win);
         notes_hide();
         SetWindowPos(win, NULL, x, y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
         if (now - last_at >= 15)
@@ -983,10 +988,12 @@ static int drag(HWND win, UINT msg)
         KillTimer(win, SLIDE_TIMER);
         if (blocked) return 1;
         if (!moved && win == g_full) return 0;
+        if (!moved && is_page(win)) return 1;
         if (!moved) { g_at_mini = 1; set_open(1); g_brief = 1; return 1; }
         if (now - last_at > HOLD_MS || vx * vx + vy * vy < THROW_SPEED * THROW_SPEED) vx = vy = 0;
         track(win, p, vx, vy, &ghost);
         ShowWindow(g_ghost, SW_HIDE);
+        if (g_free && is_page(win)) return 1;
         if (g_free)
         {
             if (win == g_full) drop_full(); else drop_free();
@@ -1002,7 +1009,7 @@ static int drag(HWND win, UINT msg)
         spot_pos(&wa, g_spot_x, g_spot_y, w, h, &g_slide_to);
         g_slide_from.x = r.left;
         g_slide_from.y = r.top;
-        if (win == g_full)
+        if (win == g_full || is_page(win))
         {
             g_at_mini = 1;
             g_vertical = tall_at(g_spot_x, g_spot_y);
@@ -1110,7 +1117,7 @@ static LRESULT CALLBACK tray_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
     if (msg == WM_TIMER && w == g_tray && wp == HOVER_TIMER) { hover_step(); return 0; }
     if (msg == WM_TIMER && w == g_tray && wp == FOLD_TIMER) { fold_step(); return 0; }
     if (msg == WM_TIMER && w == g_tray && wp == NOTE_TIMER) { notes_step(); return 0; }
-    if (msg == WM_TIMER && (w == g_mini || w == g_full)) { slide_step(); return 0; }
+    if (msg == WM_TIMER && (w == g_mini || w == g_full || (is_page(w) && wp == SLIDE_TIMER))) { slide_step(); return 0; }
     if (msg == WM_TIMER && g_set && w == g_set)
     {
         if (wp == CLOCK_TIMER) { check_sharer(); clock_set(); InvalidateRect(w, NULL, FALSE); return 0; }
@@ -1134,7 +1141,8 @@ static LRESULT CALLBACK tray_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
             if (shows_notes(h)) notes_show(w, h->arg);
         }
         if (msg == WM_MOVE) redraw();
-        if (msg == WM_LBUTTONDOWN && !hit_at((short)LOWORD(lp), (short)HIWORD(lp))) { if (!g_dlg.act) pick_open(0); ReleaseCapture(); SendMessageW(w, WM_NCLBUTTONDOWN, HTCAPTION, 0); return 0; }
+        if (msg == WM_LBUTTONDOWN && !hit_at((short)LOWORD(lp), (short)HIWORD(lp))) { if (!g_dlg.act) pick_open(0); drag(w, msg); return 0; }
+        if ((msg == WM_MOUSEMOVE || msg == WM_LBUTTONUP || msg == WM_CAPTURECHANGED) && drag(w, msg)) return 0;
         if (msg == WM_COMMAND && LOWORD(wp) == IDOK) { do_action(g_dlg.act ? ACT_YES : g_set_tab ? ACT_ASK_GO : ACT_SAVE, 0); return 0; }
         if (msg == WM_COMMAND && LOWORD(wp) == IDCANCEL && g_dlg.act) { dialog_end(0); return 0; }
         if (msg == WM_COMMAND && LOWORD(wp) == IDCANCEL) { settings_close(); show_windows(); return 0; }

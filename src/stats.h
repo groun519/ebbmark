@@ -762,6 +762,7 @@ static void stats_close(void)
 {
     if (!g_stats) return;
     HWND w = g_stats;
+    ShowWindow(g_ghost, SW_HIDE);
     g_stats = NULL;
     g_stat_covered = g_stat_press = g_stat_drag = g_stat_sel = g_stat_page = g_stat_info = 0;
     g_stat_tip = g_stat_over = -1;
@@ -832,6 +833,8 @@ static void stat_hover(int x, int y)
     stats_draw();
 }
 
+static int drag(HWND win, UINT msg);
+
 static LRESULT stats_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
 {
     int x = (short)LOWORD(lp), y = (short)HIWORD(lp);
@@ -845,7 +848,7 @@ static LRESULT stats_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
         return 0;
     case WM_LBUTTONDOWN:
         h = stat_hit_at(x, y);
-        if (!h) { ReleaseCapture(); SendMessageW(w, WM_NCLBUTTONDOWN, HTCAPTION, 0); return 0; }
+        if (!h) { drag(w, msg); return 0; }
         g_stat_press = h->act;
         g_stat_press_arg = h->arg;
         if (h->act != STAT_CELL) return 0;
@@ -858,6 +861,7 @@ static LRESULT stats_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
         stats_draw();
         return 0;
     case WM_MOUSEMOVE:
+        if (drag(w, msg)) return 0;
         if (g_stat_drag)
         {
             int q = stat_near(x, y), from = g_stat_from, to = g_stat_to;
@@ -875,6 +879,7 @@ static LRESULT stats_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
         return 0;
     case WM_MOUSELEAVE: stat_hover(-1, 0); return 0;
     case WM_LBUTTONUP:
+        if (drag(w, msg)) return 0;
         if (g_stat_drag)
         {
             g_stat_drag = 0;
@@ -891,6 +896,7 @@ static LRESULT stats_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
         stat_action(h->act, h->arg);
         return 0;
     case WM_CAPTURECHANGED:
+        if (drag(w, msg)) return 0;
         if (g_stat_drag) { g_stat_drag = 0; stats_draw(); }
         return 0;
     case WM_MOUSEWHEEL:

@@ -252,6 +252,7 @@ static void settings_close(void)
     if (!g_set) return;
     HWND w = g_set;
     notes_hide();
+    ShowWindow(g_ghost, SW_HIDE);
     room_reset();
     g_clock = 0;
     g_set = g_edit_ask = NULL;
