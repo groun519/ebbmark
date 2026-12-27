@@ -841,7 +841,7 @@ static const char *share_sync(const char *payload, i64 now)
     HANDLE m = share_lock();
     if (!m) return "sharing is busy";
     crew_load();
-    const char *err = party_sync(payload, now);
+    const char *err = google_load() ? party_sync(payload, now) : "signed out of google";
     share_unlock(m);
     return err;
 }
@@ -900,36 +900,46 @@ static void parties_clear(void)
     FindClose(h);
 }
 
-static void files_drop(const char *path, const char *mid)
+static int files_drop(const char *path, const char *mid)
 {
     Str out = {0}, id = {0}, name = {0};
     const char *e, *fe;
-    if (drive("GET", path, NULL, &out) == 200)
+    int clean = drive("GET", path, NULL, &out) == 200;
+    if (clean)
     {
         const char *it = j_get_raw(out.p, "files", &fe);
         while (it && arr_next(&it, &e))
         {
             const char *dash = j_get_str(e, "name", &name) ? strrchr(name.p, '-') : NULL;
             if (mid && (!dash || strcmp(dash + 1, mid) != 0)) continue;
-            if (j_get_str(e, "id", &id) && id_ok(id.p)) file_drop(id.p);
+            if (j_get_str(e, "id", &id) && id_ok(id.p) && !file_drop(id.p)) clean = 0;
         }
     }
     s_free(&out);
     s_free(&id);
     s_free(&name);
+    return clean;
 }
 
-static void google_forget(void)
+static int google_wipe(void)
 {
     char q[120];
     Str path = {0};
     int old = g_google.old;
     if (old) g_google.dead = 0;
-    if (google_access()) return;
-    if (old) { files_drop("/drive/v3/files?spaces=appDataFolder&pageSize=1000&fields=files(id,name)", g_mid); return; }
+    if (google_access()) return 0;
+    if (old) return files_drop("/drive/v3/files?spaces=appDataFolder&pageSize=1000&fields=files(id,name)", g_mid);
     sprintf(q, "appProperties has { key='m' and value='%s' } and trashed=false", g_mid);
     s_cat(&path, "/drive/v3/files?pageSize=200&spaces=drive&fields=files(id,name)");
     form_field(&path, "q", q);
-    files_drop(path.p, NULL);
+    int clean = files_drop(path.p, NULL);
     s_free(&path);
+    return clean;
+}
+
+static int google_forget(void)
+{
+    int clean = google_wipe();
+    if (!clean) log_to(L"google.log", "could not delete this PC's files in google drive");
+    return clean;
 }

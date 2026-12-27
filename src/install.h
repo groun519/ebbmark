@@ -262,7 +262,7 @@ static int remove_main(void)
     int all = say(TR(L"설정과 사용량 기록도 삭제하시겠습니까?", L"Delete settings and usage records too?"), MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2) == IDYES;
     run_hidden(L"schtasks.exe", L"/Delete /F /TN Ebbmark");
     stop_running();
-    logout_main();
+    int left = logout_main() == FILES_LEFT;
     wpath(path, g_data, CODEX_HOMES);
     tree_delete(path);
     remove_link(CSIDL_STARTUP, L"Ebbmark.lnk");
@@ -275,7 +275,7 @@ static int remove_main(void)
         for (int i = 0; i < 20 && is_file(path) && !DeleteFileW(path); i++) Sleep(250);
     }
     if (all) tree_delete(g_app);
-    say(TR(L"제거 완료", L"Ebbmark was removed."), MB_OK | MB_ICONINFORMATION);
+    say(left ? TR(L"제거 완료\n구글 드라이브 파일은 삭제 실패. 직접 삭제 필요", L"Ebbmark was removed.\nIts files in Google Drive could not be deleted. Delete them there.") : TR(L"제거 완료", L"Ebbmark was removed."), MB_OK | (left ? MB_ICONWARNING : MB_ICONINFORMATION));
     return 0;
 }
 

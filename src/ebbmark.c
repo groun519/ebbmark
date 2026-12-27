@@ -115,14 +115,26 @@ static int to_utf8(const wchar_t *s, char *out, int cap) { return WideCharToMult
 
 static int read_file(const wchar_t *path, Str *out)
 {
-    HANDLE h = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING, 0, NULL);
-    if (h == INVALID_HANDLE_VALUE) return 0;
+    HANDLE h;
+    for (int i = 0;; i++)
+    {
+        h = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING, 0, NULL);
+        if (h != INVALID_HANDLE_VALUE) break;
+        if (i == 5 || GetLastError() != ERROR_SHARING_VIOLATION) return 0;
+        Sleep(40);
+    }
     DWORD got;
     s_clear(out);
     s_add(out, "", 0);
     while (ReadFile(h, g_buf, sizeof g_buf, &got, NULL) && got > 0) s_add(out, g_buf, got);
     CloseHandle(h);
     return 1;
+}
+
+static int has_data(const wchar_t *path)
+{
+    WIN32_FILE_ATTRIBUTE_DATA a;
+    return GetFileAttributesExW(path, GetFileExInfoStandard, &a) && (a.nFileSizeLow | a.nFileSizeHigh);
 }
 
 static int write_in(const wchar_t *dir, const wchar_t *name, const char *data, size_t n)
@@ -597,9 +609,13 @@ static Burst g_burst, g_srv_burst;
 static i64 g_srv_before_reset;
 static int g_tickets;
 
+#define LATE_MS (60 * 60000LL)
+
 static int spans_overlap(const Cyc *a, const Cyc *b)
 {
-    return a->first <= b->at && b->first <= a->at;
+    i64 from = a->first > b->first ? a->first : b->first, to = a->at < b->at ? a->at : b->at;
+    i64 la = a->at - a->first, lb = b->at - b->first, shorter = la < lb ? la : lb;
+    return to >= from && (to - from > LATE_MS || (to - from) * 2 >= shorter);
 }
 
 static void choose_team(i64 now)
@@ -757,6 +773,7 @@ static void load_state(void)
             {
                 FileState *fs = file_add(f[1], _atoi64(f[2]), _atoi64(f[3]), atoi(f[4]));
                 if (n >= 6) fs->pend = _strtoui64(f[5], NULL, 10);
+                if (n >= 7) fs->fast = atoi(f[6]) == 1;
             }
             else if (line[0] == 'Y' && n >= 8)
             {
@@ -826,7 +843,7 @@ static void save_state(i64 now, i64 keep_from)
     {
         s_cat(&s, "F\t");
         s_cat(&s, g_files[i].path);
-        s_fmt(&s, "\t%I64d\t%I64d\t%d\t%I64u\n", g_files[i].offset, g_files[i].mtime, g_files[i].mine, g_files[i].pend);
+        s_fmt(&s, "\t%I64d\t%I64d\t%d\t%I64u\t%d\n", g_files[i].offset, g_files[i].mtime, g_files[i].mine, g_files[i].pend, g_files[i].fast);
     }
     for (int i = 0; i < g_nthreads; i++) s_fmt(&s, "T\t%s\t%I64d\n", g_threads[i].id, g_threads[i].created);
     for (int i = 0; i < g_ncyc; i++)
@@ -2029,7 +2046,8 @@ static void days_add(Str *p)
     Str s = {0};
     int n = 0, had = 0;
     wpath(path, g_store, DAYS_FILE);
-    if (read_file(path, &s) && (had = s.n > 0))
+    int held = !(read_file(path, &s) && s.n) && has_data(path);
+    if ((had = s.n > 0))
         for (char *line = s.p; line && *line && n < DAYS_KEEP; line = strchr(line, '\n'), line = line ? line + 1 : NULL)
         {
             Day d = {atoi(line), 0, 0, -1};
@@ -2063,7 +2081,7 @@ static void days_add(Str *p)
         s_fmt(p, "%s[%d,%.0f,%.2f]", i ? "," : "", d->day, units, pct);
     }
     s_cat(p, "]");
-    if (n || had) write_in(g_store, DAYS_FILE, n ? s.p : "", s.n);
+    if (!held && (n || had)) write_in(g_store, DAYS_FILE, n ? s.p : "", s.n);
     s_free(&s);
 }
 

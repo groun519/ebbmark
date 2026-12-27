@@ -239,10 +239,13 @@ static SOCKET login_answer(SOCKET ls, const char *state, HANDLE stop, Str *code)
     return INVALID_SOCKET;
 }
 
+static int g_files_left;
+
 static const char *login_finish(const char *code, const char *verifier, const char *redirect)
 {
     Str form = {0}, out = {0}, v = {0};
     const char *err = NULL, *e;
+    HANDLE held = NULL;
     static Google old, next;
     old = google_load() ? g_google : next;
     form_field(&form, "code", code);
@@ -265,11 +268,13 @@ static const char *login_finish(const char *code, const char *verifier, const ch
         {
             next = g_google;
             g_google = old;
-            google_forget();
+            held = share_lock();
+            g_files_left = !google_forget();
             g_google = next;
             parties_clear();
         }
         if (!err && !google_save()) err = TR("로그인 정보 저장 실패", "Could not save the sign-in.");
+        if (held) share_unlock(held);
         if (st != 200)
         {
             char msg[64];
@@ -315,11 +320,12 @@ static int sign_in(void)
     page_head(&b, TR("Ebbmark 구글 연결", "Ebbmark Google link"));
     s_cat(&b, "<p>");
     html(&b, err ? err : TR("연결 완료. 이 창은 닫아도 됨\n같은 구글 계정으로 로그인한 PC끼리 자동으로 합쳐짐", "Connected. You can close this window.\nPCs signed in with the same Google account are combined."));
+    if (!err && g_files_left) html(&b, TR("\n이전 구글 계정의 드라이브 파일 삭제 실패. 직접 삭제 필요", "\nFiles were left in the previous account's Google Drive. Delete them there."));
     s_cat(&b, "</p></main>");
     respond(s, 200, "text/html", &b);
     closesocket(s);
     ReleaseMutex(mutex);
-    log_to(L"google.log", err ? "sign-in failed" : "signed in");
+    log_to(L"google.log", err ? "sign-in failed" : g_files_left ? "signed in; could not delete files of the previous account" : "signed in");
     return err == NULL;
 }
 
@@ -334,16 +340,20 @@ static int login_main(void)
 
 #include "invite.h"
 
+#define FILES_LEFT 2
+
 static int logout_main(void)
 {
     wchar_t path[PATH_CAP];
     load_config();
-    if (!google_load()) return 0;
-    google_forget();
+    HANDLE held = share_lock();
+    if (!google_load()) { if (held) share_unlock(held); return 0; }
+    int clean = google_forget();
     wpath(path, g_data, GOOGLE_FILE);
     DeleteFileW(path);
     parties_clear();
     data_delete(INVITE_FILE);
+    if (held) share_unlock(held);
     ask_refresh();
-    return 0;
+    return clean ? 0 : FILES_LEFT;
 }

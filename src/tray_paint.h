@@ -123,13 +123,13 @@ static int view_load(void)
 static void local_text(i64 ms, char *out)
 {
     ULARGE_INTEGER u;
-    FILETIME ft, lt;
-    SYSTEMTIME st;
+    FILETIME ft;
+    SYSTEMTIME utc, st;
     u.QuadPart = (u64)ms * 10000ULL + 116444736000000000ULL;
     ft.dwLowDateTime = u.LowPart;
     ft.dwHighDateTime = u.HighPart;
-    FileTimeToLocalFileTime(&ft, &lt);
-    FileTimeToSystemTime(&lt, &st);
+    FileTimeToSystemTime(&ft, &utc);
+    if (!SystemTimeToTzSpecificLocalTime(NULL, &utc, &st)) st = utc;
     sprintf(out, "%d/%d %02d:%02d", st.wMonth, st.wDay, st.wHour, st.wMinute);
 }
 
@@ -282,7 +282,7 @@ static int google_button(float x, float y)
     return 1;
 }
 
-static void paint_update(float y)
+static float paint_update(float y)
 {
     char t[64];
     int busy = g_upd == UPD_INSTALLING;
@@ -295,9 +295,10 @@ static void paint_update(float y)
     if (!busy) add_hit(14, y - 3, w, 25, ACT_INSTALL, 0);
     draw_text(ICON_INFO, f_icon, C_TEXT2, 16 + w, y + 2, 24, 20, 1);
     add_hit(16 + w, y - 3, 24, 25, ACT_NOTES, NOTE_UPDATE);
+    return 40 + w;
 }
 
-static void paint_updated(float y)
+static float paint_updated(float y)
 {
     char t[64];
     sprintf(t, TR("%s로 업데이트됨", "Updated to %s"), VERSION);
@@ -305,17 +306,23 @@ static void paint_updated(float y)
     draw_text(t, f_text, C_NEW, 14, y + 1, w + 8, 18, 0);
     draw_text(ICON_INFO, f_icon, C_TEXT2, 14 + w, y + 2, 24, 20, 1);
     add_hit(14, y - 3, w + 24, 25, ACT_NOTES, NOTE_FRESH);
+    return 38 + w;
 }
 
 static int stats_ready(void) { return !g_fixed && g_account[0]; }
 
 static float paint_header(float y)
 {
-    char t[64];
-    float x = FULL_W - 12;
-    if (has_update()) paint_update(y);
-    else if (just_updated()) paint_updated(y);
-    else draw_text(TR("남은 사용량", "Remaining"), f_text, C_TEXT2, 14, y + 1, 100, 18, 0);
+    char t[64], brief[64] = "";
+    float x = FULL_W - 12, left = 14;
+    if (has_update()) left = paint_update(y);
+    else if (just_updated()) left = paint_updated(y);
+    else
+    {
+        const char *title = TR("남은 사용량", "Remaining");
+        draw_text(title, f_text, C_TEXT2, 14, y + 1, 100, 18, 0);
+        left += text_width(title, f_text);
+    }
     x -= 24;
     draw_text(ICON_GEAR, f_icon, C_TEXT2, x, y + 2, 24, 20, 1);
     add_hit(x, y - 3, 24, 25, ACT_SETTINGS, 0);
@@ -335,11 +342,24 @@ static float paint_header(float y)
     i64 age = (now_ms() - g_view.at) / 60000;
     int lost = g_signed_out && g_account[0] && !g_wait_view;
     if (g_wait_view) lstrcpyA(t, TR("갱신 중", "Updating"));
-    else if (lost) lstrcpyA(t, g_adder ? TR("로그인 중", "Signing in") : TR("로그인 필요", "Sign in needed"));
+    else if (lost)
+    {
+        lstrcpyA(t, g_adder ? TR("로그인 중", "Signing in") : TR("로그인 필요", "Sign in needed"));
+        lstrcpyA(brief, TR("로그인", "Sign in"));
+    }
     else if (!g_view.at) t[0] = 0;
-    else if (age < 1) lstrcpyA(t, TR("방금 갱신", "Just updated"));
-    else if (age < 60) sprintf(t, TR("%d분 전 갱신", "Updated %dm ago"), (int)age);
-    else sprintf(t, TR("%d시간 전 갱신", "Updated %dh ago"), (int)(age / 60));
+    else if (age < 1)
+    {
+        lstrcpyA(t, TR("방금 갱신", "Just updated"));
+        lstrcpyA(brief, TR("방금", "Now"));
+    }
+    else
+    {
+        int n = (int)(age < 60 ? age : age / 60);
+        sprintf(t, age < 60 ? TR("%d분 전 갱신", "Updated %dm ago") : TR("%d시간 전 갱신", "Updated %dh ago"), n);
+        sprintf(brief, age < 60 ? TR("%d분 전", "%dm ago") : TR("%d시간 전", "%dh ago"), n);
+    }
+    if (brief[0] && left + text_width(t, f_small) > x + 2) lstrcpyA(t, brief);
     draw_text(t, f_small, lost ? C_WARN : C_TEXT3, x - 100, y + 2, 102, 17, 2);
     if (lost) add_hit(x - 90, y - 3, 90, 25, ACT_LOGIN, 0);
     if (g_upd == UPD_FAILED && has_update()) { draw_text(g_upd_error, f_small, C_WARN, 14, y + 24, FULL_W - 28, 17, 0); y += 20; }

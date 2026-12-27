@@ -216,12 +216,28 @@ static void update_icon(DWORD msg)
     g_icon = icon;
 }
 
+static int g_ui_held;
+
+static int ui_read(const wchar_t *path, Str *s)
+{
+    for (int i = 0; i < 8; i++)
+    {
+        if (read_file(path, s) && s->n) return 1;
+        if (!has_data(path)) return 0;
+        Sleep(100);
+    }
+    g_ui_held = 1;
+    log_to(L"ui.log", "ui.tsv is locked; settings are not saved until restart");
+    return 0;
+}
+
 static void ui_load(void)
 {
     wchar_t path[PATH_CAP];
     Str s = {0};
     wpath(path, g_data, L"ui.tsv");
-    int read = read_file(path, &s) && s.n;
+    g_ui_held = 0;
+    int read = ui_read(path, &s);
     if (!read) lstrcpyA(g_seen, VERSION);
     if (read) sscanf(s.p, "tip\t%*d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d", &g_pinned, &g_placed, &g_right, &g_bottom, &g_show, &g_free, &g_spot_x, &g_spot_y, &g_shape, &g_lang);
     for (char *p = read ? strchr(s.p, '\n') : NULL; p && p[1];)
@@ -247,6 +263,7 @@ static void ui_save(void)
 {
     char t[200];
     Str s = {0};
+    if (g_ui_held) return;
     sprintf(t, "tip\t0\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\n", g_pinned, g_placed, g_right, g_bottom, g_show, g_free, g_spot_x, g_spot_y, g_shape, g_lang);
     s_cat(&s, t);
     for (int k = 0; k < g_nwho; k++)
@@ -573,11 +590,24 @@ static int pop_menu(HMENU m, HWND owner)
     return id;
 }
 
+static HANDLE g_leaver;
+
 static void start_google(const wchar_t *args)
 {
     AllowSetForegroundWindow(ASFW_ANY);
     HANDLE p = spawn(args, NORMAL_PRIORITY_CLASS | CREATE_NO_WINDOW);
-    if (p) CloseHandle(p);
+    if (g_leaver) CloseHandle(g_leaver);
+    g_leaver = p;
+}
+
+static void check_leaver(void)
+{
+    DWORD code = 0;
+    if (!g_leaver || WaitForSingleObject(g_leaver, 0) != WAIT_OBJECT_0) return;
+    GetExitCodeProcess(g_leaver, &code);
+    CloseHandle(g_leaver);
+    g_leaver = NULL;
+    if (code == FILES_LEFT) room_say(TR("드라이브 파일 삭제 실패. 직접 삭제 필요", "Files left in Google Drive. Delete them there"), 1);
 }
 
 static void add_account(void)
@@ -1069,6 +1099,7 @@ static void tick(void)
     if (g_child && WaitForSingleObject(g_child, 0) == WAIT_OBJECT_0) { CloseHandle(g_child); g_child = NULL; }
     check_installer();
     check_adder();
+    check_leaver();
     check_sharer();
     if (!g_fixed) invite_watch();
     if ((g_set || g_open) && !g_fixed)

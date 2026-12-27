@@ -423,14 +423,26 @@ static void paint_calendar(float left, float right, int a, int z)
     if (g_stat_span == SPAN_WEEK)
     {
         float w = (right - left - 6 * G) / 7;
+        int stacked = 0;
         for (int q = a; q < z; q++)
         {
-            int rows = g_nseries > 1 ? g_nseries > 7 ? 7 : g_nseries : 0;
-            float x = left + (q - a) * (w + G), y = Y + (H - 48 - rows * 17) / 2;
-            DWORD ink = heat_cell(x, Y, w, H, q, most);
             stat_date(q, t);
             lstrcatA(t, " ");
             lstrcatA(t, stat_weekday(q));
+            if (text_width(t, f_small) > w) stacked = 1;
+        }
+        for (int q = a; q < z; q++)
+        {
+            int rows = g_nseries > 1 ? g_nseries > 7 ? 7 : g_nseries : 0;
+            float x = left + (q - a) * (w + G), y = Y + (H - 48 - rows * 17 + stacked * 16) / 2;
+            DWORD ink = heat_cell(x, Y, w, H, q, most);
+            stat_date(q, t);
+            if (stacked) draw_text(stat_weekday(q), f_small, ink, x, y - 16, w, 16, 1);
+            else
+            {
+                lstrcatA(t, " ");
+                lstrcatA(t, stat_weekday(q));
+            }
             draw_text(t, f_small, ink, x, y, w, 16, 1);
             draw_text(stat_num(stat_total(q), num), f_name, ink, x, y + 17, w, 22, 1);
             for (int k = 0; k < rows; k++)

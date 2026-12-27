@@ -333,9 +333,14 @@ static int apply_main(const char *cmd)
     }
     if (p) { TerminateProcess(p, 1); WaitForSingleObject(p, 5000); }
     stop_running();
-    for (int i = 0; i < 60 && !CopyFileW(prev, exe, FALSE); i++) Sleep(500);
+    int back = 0;
+    for (int i = 0; i < 60 && !back; i++)
+    {
+        back = CopyFileW(prev, exe, FALSE);
+        if (!back) Sleep(500);
+    }
     start_watch(exe);
-    _snprintf(msg, sizeof msg - 1, "version %s did not start; restored " VERSION, ver);
+    _snprintf(msg, sizeof msg - 1, back ? "version %s did not start; restored " VERSION : "version %s did not start; could not restore " VERSION, ver);
     msg[sizeof msg - 1] = 0;
     log_to(L"update.log", msg);
     return 1;
