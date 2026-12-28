@@ -11,38 +11,118 @@
 #define STAT_HITS 256
 #define C_VOID 0xFF232428
 
-enum { SPAN_DAY, SPAN_WEEK, SPAN_MONTH, SPAN_QUARTER };
-enum { PLOT_LINE, PLOT_BAR, PLOT_CALENDAR };
-enum { STAT_NONE, STAT_BACK, STAT_INFO, STAT_SPAN, STAT_PLOT, STAT_OLDER, STAT_NEWER, STAT_PERSON, STAT_CELL, STAT_WEEK, STAT_CLEAR };
+#define CYC_MAX 128
+#define REST_KEY "\x01rest"
+enum { SPAN_DAY, SPAN_WEEK, SPAN_MONTH, SPAN_QUARTER, SPAN_CYCLE, SPAN_CYCLES, SPAN_CYCLES90, SPAN_CALENDAR, SPAN_COUNT };
+enum { TAB_HOURS, TAB_DAYS, TAB_CYCLES, TAB_CALENDAR };
+enum { PLOT_LINE, PLOT_BAR };
+enum { STAT_NONE, STAT_BACK, STAT_INFO, STAT_TAB, STAT_SPAN, STAT_PLOT, STAT_OLDER, STAT_NEWER, STAT_PERSON, STAT_CELL, STAT_CLEAR };
 
-typedef struct { char name[128]; DWORD color; int hourly; float day[DAYS_KEEP], hour[HOURS_KEEP]; double sum; } Stat;
+typedef struct { char name[128]; DWORD color; int hourly, cycled, guess, rest; i64 seen; float day[DAYS_KEEP], hour[HOURS_KEEP], cyc[CYC_MAX], head[CYC_MAX], past[HOURS_LONG]; double sum; } Stat;
+typedef struct { i64 start, end; double used, fit; } Cycle;
 typedef struct { const char *name; DWORD color; int person; float v[DAYS_KEEP]; double sum; } Series;
 
-static const int SPANS[] = {24, 7, 28, 90};
+static const int SPANS[] = {24, 7, 30, 90, 1, 30, 90, 90};
 
 static HWND g_stats;
 static POINT g_stats_at;
 static Stat *g_stat;
-static int g_nstat, g_stat_days, g_stat_today, g_stat_span = SPAN_WEEK, g_stat_plot, g_stat_page, g_stat_sel, g_stat_from, g_stat_to;
+static int g_nstat, g_stat_days, g_stat_today, g_stat_span = SPAN_WEEK, g_stat_days_span = SPAN_WEEK, g_stat_cycle_span = SPAN_CYCLE, g_stat_plot, g_stat_cycle_plot = PLOT_BAR, g_stat_page, g_stat_sel, g_stat_from, g_stat_to;
 static int g_stat_covered, g_stat_drag, g_stat_moved, g_stat_was, g_stat_grab, g_stat_tip = -1, g_stat_info, g_stat_over = -1, g_stat_press, g_stat_press_arg;
-static i64 g_stat_hour;
+static i64 g_stat_hour, g_stat_hour_ms;
 static char g_stat_who[128];
 static float g_stat_w = STAT_W, g_stat_scroll;
 static FILETIME g_stat_time;
 static Hit g_stat_hits[STAT_HITS];
 static int g_nstat_hits;
-static Series g_series[STAT_COLORS + 1];
+static Series g_series[STAT_COLORS + 2];
+static Cycle g_cycles[CYC_MAX];
+static int g_ncycles, g_stat_cycle, g_slice_n, g_slice_step, g_slice_hours;
+static i64 g_slice_from, g_axis_from, g_axis_to;
 static int g_nseries;
 
 static int stat_hourly(void) { return g_stat_span == SPAN_DAY; }
-static int stat_count(void) { return stat_hourly() ? HOURS_KEEP : g_stat_days; }
-static float stat_at(const Stat *p, int q) { return stat_hourly() ? p->hour[q] : p->day[DAYS_KEEP - g_stat_days + q]; }
+static int stat_sliced(void) { return g_stat_span == SPAN_CYCLE; }
+static int stat_cycles(void) { return g_stat_span == SPAN_CYCLES || g_stat_span == SPAN_CYCLES90; }
+static int stat_tab(void) { return stat_hourly() ? TAB_HOURS : g_stat_span == SPAN_CALENDAR ? TAB_CALENDAR : stat_sliced() || stat_cycles() ? TAB_CYCLES : TAB_DAYS; }
+static int *stat_plot(void) { return stat_tab() == TAB_CYCLES ? &g_stat_cycle_plot : &g_stat_plot; }
+static int stat_count(void) { return stat_hourly() ? HOURS_KEEP : stat_sliced() ? g_slice_n : stat_cycles() ? g_ncycles : g_stat_days; }
+static int stat_shown(int i) { return !g_stat[i].rest || stat_cycles() || (stat_sliced() && !g_stat_sel); }
+static int stat_lacks(const Stat *p)
+{
+    if (p->rest) return 0;
+    if (stat_hourly()) return !p->hourly;
+    if (stat_tab() != TAB_CYCLES || p->cycled) return 0;
+    return !p->guess || (stat_sliced() && g_ncycles && g_cycles[g_stat_cycle].start / 3600 < p->seen);
+}
+static int cycle_live(int c) { return c == g_ncycles - 1 && g_cycles[c].end == g_stat_hour_ms / 1000; }
+
+static double hour_part(const Stat *p, int c, i64 hour)
+{
+    i64 at = hour - (g_stat_hour - HOURS_LONG + 1), start = g_cycles[c].start;
+    if (at < 0 || at >= HOURS_LONG) return 0;
+    double v = p->past[at];
+    if (hour == start / 3600) v = !p->cycled ? v * (3600 - start % 3600) / 3600 : p->head[c] < v ? p->head[c] : v;
+    if (c + 1 < g_ncycles && hour == g_cycles[c + 1].start / 3600 && hour != start / 3600) v = p->cycled ? v - p->head[c + 1] : v * (g_cycles[c + 1].start % 3600) / 3600;
+    return v > 0 ? v * g_cycles[c].fit : 0;
+}
+
+static float slice_at(const Stat *p, int q)
+{
+    double v = 0;
+    for (int h = q * g_slice_step; !p->rest && h < (q + 1) * g_slice_step && h < g_slice_hours; h++) v += hour_part(p, g_stat_cycle, g_slice_from + h);
+    return (float)v;
+}
+
+static void slice_set(void)
+{
+    if (g_stat_cycle >= g_ncycles) g_stat_cycle = g_ncycles - 1;
+    if (g_stat_cycle < 0) g_stat_cycle = 0;
+    g_slice_n = g_slice_hours = 0;
+    if (!g_ncycles) return;
+    const Cycle *c = &g_cycles[g_stat_cycle];
+    g_slice_from = c->start / 3600;
+    g_slice_hours = (int)((c->end + 3599) / 3600 - g_slice_from);
+    if (g_slice_hours < 1) g_slice_hours = 1;
+    g_slice_step = g_slice_hours <= 30 ? 1 : g_slice_hours <= 72 ? 3 : g_slice_hours <= 264 ? 6 : 24;
+    g_slice_n = (g_slice_hours + g_slice_step - 1) / g_slice_step;
+}
+
+static float stat_at(const Stat *p, int q)
+{
+    return stat_hourly() ? p->hour[q] : stat_sliced() ? slice_at(p, q) : stat_cycles() ? p->cyc[q] : p->day[DAYS_KEEP - g_stat_days + q];
+}
 
 static int stat_who(void)
 {
     for (int i = 0; g_stat_who[0] && i < g_nstat; i++)
-        if (strcmp(g_stat[i].name, g_stat_who) == 0) return i;
+        if (strcmp(g_stat[i].name, g_stat_who) == 0) return stat_shown(i) ? i : -1;
     return -1;
+}
+
+static double stat_part(int i, int from, int to)
+{
+    double v = 0;
+    if (stat_sliced() && !g_stat_sel) return g_ncycles ? g_stat[i].cyc[g_stat_cycle] : 0;
+    for (int q = from; q <= to; q++) v += stat_at(&g_stat[i], q);
+    return v;
+}
+
+static double stat_whole(int from, int to)
+{
+    int who = stat_who();
+    double v = 0;
+    for (int i = 0; i < g_nstat; i++)
+        if (who < 0 ? stat_shown(i) : i == who) v += stat_part(i, from, to);
+    return v;
+}
+
+static double stat_weeks(int len) { return stat_cycles() ? len : !stat_hourly() && !stat_sliced() && len > 7 ? len / 7.0 : 1; }
+
+static const char *stat_name(const Stat *p)
+{
+    int live = stat_sliced() ? cycle_live(g_stat_cycle) : g_stat_sel && g_stat_from == g_stat_to && g_stat_from < g_ncycles && cycle_live(g_stat_from);
+    return !p->rest ? p->name : live && view_pending() > 0 ? TR("집계 대기", "Not sorted yet") : TR("기타", "Other");
 }
 
 static double stat_total(int q)
@@ -50,7 +130,7 @@ static double stat_total(int q)
     int who = stat_who();
     double v = 0;
     for (int i = 0; i < g_nstat; i++)
-        if (who < 0 || i == who) v += stat_at(&g_stat[i], q);
+        if (who < 0 ? stat_shown(i) : i == who) v += stat_at(&g_stat[i], q);
     return v;
 }
 
@@ -61,15 +141,92 @@ static double stat_sum(int from, int to)
     return v;
 }
 
+static i64 day_epoch(int serial)
+{
+    time_t sec = (time_t)serial * 86400;
+    struct tm *g = gmtime(&sec), t;
+    if (!g) return 0;
+    t = *g;
+    t.tm_isdst = -1;
+    return (i64)mktime(&t);
+}
+
 static void stat_window(int *a, int *z)
 {
+    if (stat_sliced()) { *a = 0; *z = g_slice_n; return; }
+    if (stat_cycles())
+    {
+        int last = g_stat_today + 1 - g_stat_page * SPANS[g_stat_span], first = last - SPANS[g_stat_span];
+        if (first < g_stat_today + 1 - DAYS_KEEP) first = g_stat_today + 1 - DAYS_KEEP;
+        g_axis_from = day_epoch(first);
+        g_axis_to = day_epoch(last);
+        for (*a = 0; *a < g_ncycles && g_cycles[*a].end <= g_axis_from;) ++*a;
+        for (*z = g_ncycles; *z > *a && g_cycles[*z - 1].start >= g_axis_to;) --*z;
+        if (*z - *a > DAYS_KEEP) *a = *z - DAYS_KEEP;
+        return;
+    }
     *z = stat_count() - g_stat_page * SPANS[g_stat_span];
     *a = *z - SPANS[g_stat_span];
     if (*a < 0) *a = 0;
 }
 
+static struct tm *local_at(i64 sec)
+{
+    time_t t = (time_t)sec;
+    return localtime(&t);
+}
+
+static void moment(i64 sec, char *out)
+{
+    struct tm *t = local_at(sec);
+    out[0] = 0;
+    if (t) sprintf(out, "%d/%d %02d:%02d", t->tm_mon + 1, t->tm_mday, t->tm_hour, t->tm_min);
+}
+
+static void moment_day(i64 sec, char *out)
+{
+    struct tm *t = local_at(sec);
+    out[0] = 0;
+    if (t) sprintf(out, "%d/%d", t->tm_mon + 1, t->tm_mday);
+}
+
+static void hour_name(i64 hour, char *out)
+{
+    struct tm *t = local_at(hour * 3600);
+    sprintf(out, TR("%d시", "%d:00"), t ? t->tm_hour : 0);
+}
+
+static void cycle_range(int c, int brief, char *out)
+{
+    char to[32];
+    (brief ? moment_day : moment)(g_cycles[c].start, out);
+    if (cycle_live(c)) lstrcpyA(to, TR("지금", "now"));
+    else (brief ? moment_day : moment)(g_cycles[c].end, to);
+    lstrcatA(out, " – ");
+    lstrcatA(out, to);
+}
+
+static void span_text(i64 sec, char *out)
+{
+    int h = (int)((sec + 1800) / 3600), d = h / 24;
+    if (h < 1) lstrcpyA(out, TR("1시간 미만", "under 1 hour"));
+    else if (h < 24) sprintf(out, TR("%d시간", h == 1 ? "%d hour" : "%d hours"), h);
+    else if (h % 24) sprintf(out, TR("%d일 %d시간", "%dd %dh"), d, h % 24);
+    else sprintf(out, TR("%d일", d == 1 ? "%d day" : "%d days"), d);
+}
+
 static void stat_date(int q, char *out)
 {
+    if (stat_cycles()) { moment_day(g_cycles[q].start, out); return; }
+    if (stat_sliced())
+    {
+        char hour[16];
+        hour_name(g_slice_from + q * g_slice_step, hour);
+        moment_day((g_slice_from + q * g_slice_step) * 3600, out);
+        if (g_slice_step == 1) lstrcpyA(out, hour);
+        else if (g_slice_step < 24) { lstrcatA(out, " "); lstrcatA(out, hour); }
+        return;
+    }
     if (stat_hourly())
     {
         time_t sec = (time_t)((g_stat_hour - HOURS_KEEP + 1 + q) * 3600);
@@ -85,6 +242,21 @@ static void stat_date(int q, char *out)
 static void stat_long_date(int q, char *out)
 {
     char hour[16];
+    if (stat_cycles()) { cycle_range(q, 0, out); return; }
+    if (stat_sliced())
+    {
+        i64 from = g_slice_from + q * g_slice_step;
+        moment_day(from * 3600, out);
+        if (g_slice_step == 24) return;
+        hour_name(from, hour);
+        lstrcatA(out, " ");
+        lstrcatA(out, hour);
+        if (g_slice_step == 1) return;
+        hour_name(from + g_slice_step, hour);
+        lstrcatA(out, " – ");
+        lstrcatA(out, hour);
+        return;
+    }
     stat_date(q, out);
     if (!stat_hourly()) return;
     time_t sec = (time_t)((g_stat_hour - HOURS_KEEP + 1 + q) * 3600);
@@ -109,31 +281,114 @@ static const char *stat_num(double v, char *out)
     return out;
 }
 
+static int by_value(const void *a, const void *b)
+{
+    i64 x = *(const i64 *)a, y = *(const i64 *)b;
+    return x < y ? -1 : x > y;
+}
+
+static int cycle_find(i64 start)
+{
+    for (int i = 0; i < g_ncycles; i++)
+        if (llabs(g_cycles[i].start - start) <= RESET_TOL) return i;
+    return -1;
+}
+
+static void cycles_read(const char *text, i64 now)
+{
+    static i64 start[CYC_MAX * 8];
+    int n = 0;
+    g_ncycles = 0;
+    for (const char *p = text; p; p = strchr(p, '\n'), p = p ? p + 1 : NULL)
+    {
+        if (p[0] != 'C' || p[1] != '\t') continue;
+        i64 v = _atoi64(p + 2);
+        if (v > 0 && v <= now && n < CYC_MAX * 8) start[n++] = v;
+    }
+    qsort(start, n, sizeof(i64), by_value);
+    for (int i = 0; i < n; i++)
+    {
+        if (g_ncycles && start[i] - g_cycles[g_ncycles - 1].start <= RESET_TOL) continue;
+        if (g_ncycles == CYC_MAX) { memmove(g_cycles, g_cycles + 1, sizeof(Cycle) * (CYC_MAX - 1)); g_ncycles--; }
+        Cycle c = {start[i], 0, 0, 1};
+        g_cycles[g_ncycles++] = c;
+    }
+}
+
+static void seen_from(Stat *p, i64 hour)
+{
+    if (!p->seen || hour < p->seen) p->seen = hour;
+}
+
+static void cycles_guess(Stat *p)
+{
+    for (int c = 0; c < g_ncycles; c++)
+    {
+        i64 from = g_cycles[c].start / 3600;
+        if (!p->seen || from < p->seen) continue;
+        p->guess = 1;
+        for (i64 h = from; h <= g_cycles[c].end / 3600; h++) p->cyc[c] += (float)hour_part(p, c, h);
+    }
+}
+
+static void cycles_close(i64 now)
+{
+    double sum[CYC_MAX] = {0};
+    int left = 0;
+    for (int c = 0; c < g_ncycles; c++)
+    {
+        i64 next = c + 1 < g_ncycles ? g_cycles[c + 1].start : now;
+        if (g_cycles[c].end <= g_cycles[c].start || g_cycles[c].end > next) g_cycles[c].end = next;
+    }
+    for (int i = 0; i < g_nstat; i++)
+        if (!g_stat[i].cycled) cycles_guess(&g_stat[i]);
+    for (int c = 0; c < g_ncycles; c++)
+    {
+        for (int i = 0; i < g_nstat; i++) sum[c] += g_stat[i].cyc[c];
+        double fit = g_cycles[c].fit = g_cycles[c].used > 0 && sum[c] > g_cycles[c].used && !cycle_live(c) ? g_cycles[c].used / sum[c] : 1;
+        for (int i = 0; fit < 1 && i < g_nstat; i++) g_stat[i].cyc[c] *= (float)fit;
+        if (g_cycles[c].used - sum[c] >= 0.05) left = 1;
+    }
+    if (!left) return;
+    g_stat = (Stat *)realloc(g_stat, sizeof(Stat) * (g_nstat + 1));
+    Stat *p = &g_stat[g_nstat++];
+    memset(p, 0, sizeof *p);
+    lstrcpyA(p->name, REST_KEY);
+    p->color = C_MUTED;
+    p->rest = 1;
+    for (int c = 0; c < g_ncycles; c++) p->cyc[c] = g_cycles[c].used > sum[c] ? (float)(g_cycles[c].used - sum[c]) : 0;
+}
+
 static int stat_load(void)
 {
     wchar_t path[PATH_CAP];
     WIN32_FILE_ATTRIBUTE_DATA fa;
     Str s = {0};
     int today = today_serial(), first = today, hours = 0;
-    i64 hour = now_ms() / HOUR_MS;
+    i64 now = now_ms(), hour = now / HOUR_MS;
     wpath(path, g_store, STATS_FILE);
     int found = GetFileAttributesExW(path, GetFileExInfoStandard, &fa) != 0;
     if (!found) memset(&fa, 0, sizeof fa);
     if (g_stat_today == today && g_stat_hour == hour && CompareFileTime(&fa.ftLastWriteTime, &g_stat_time) == 0) return 0;
     if (found && !read_file(path, &s)) { s_free(&s); return 0; }
-    i64 base = stat_hourly() ? g_stat_hour : g_stat_today - g_stat_days;
+    int cyclic = stat_tab() == TAB_CYCLES, step = g_slice_step, kept = g_stat_cycle < g_ncycles, last = !kept || g_stat_cycle == g_ncycles - 1;
+    i64 base = stat_hourly() ? g_stat_hour : g_stat_today - g_stat_days, seen = kept ? g_cycles[g_stat_cycle].start : 0, from_at = 0, to_at = 0;
+    if (stat_cycles() && g_stat_sel && g_stat_to < g_ncycles) { from_at = g_cycles[g_stat_from].start; to_at = g_cycles[g_stat_to].start; }
     g_stat_time = fa.ftLastWriteTime;
     g_stat_today = today;
     g_stat_hour = hour;
+    g_stat_hour_ms = now;
     g_nstat = 0;
+    cycles_read(s.n ? s.p : NULL, now / 1000);
     g_stat_tip = g_stat_over = -1;
     Stat *p = NULL;
     for (char *line = s.n ? s.p : NULL; line && *line;)
     {
-        char *nl = strchr(line, '\n'), *f[HOURS_KEEP + 2];
+        static char *f[HOURS_LONG + 3];
+        char *nl = strchr(line, '\n');
         if (nl) *nl = 0;
         char kind = line[0];
-        int n = split(line, f, HOURS_KEEP + 2);
+        int n = split(line, f, HOURS_LONG + 3);
         if (kind == 'P' && n >= 3)
         {
             int k = 0;
@@ -160,14 +415,49 @@ static int stat_load(void)
         {
             i64 from = _atoi64(f[1]) - (hour - HOURS_KEEP + 1);
             p->hourly = hours = 1;
+            seen_from(p, _atoi64(f[1]));
             for (int i = 2; i < n; i++)
                 if (from + i - 2 >= 0 && from + i - 2 < HOURS_KEEP) p->hour[from + i - 2] += (float)strtod(f[i], NULL);
+        }
+        else if (kind == 'C' && n >= 6 && p)
+        {
+            int c = cycle_find(_atoi64(f[1]));
+            double used = strtod(f[3], NULL);
+            i64 end = _atoi64(f[1]) + _atoi64(f[2]) * 60;
+            p->cycled = 1;
+            if (c >= 0)
+            {
+                p->cyc[c] += (float)strtod(f[4], NULL);
+                p->head[c] += (float)strtod(f[5], NULL);
+                if (used > g_cycles[c].used) g_cycles[c].used = used;
+                if (end > g_cycles[c].end) g_cycles[c].end = end;
+            }
+        }
+        else if (kind == 'L' && n >= 4 && p)
+        {
+            i64 at = _atoi64(f[2]) - (hour - HOURS_LONG + 1);
+            seen_from(p, _atoi64(f[2]));
+            for (int i = 3; i < n; i++, at++)
+                if (at >= 0 && at < HOURS_LONG) p->past[at] += (float)strtod(f[i], NULL);
         }
         line = nl ? nl + 1 : NULL;
     }
     s_free(&s);
+    cycles_close(now / 1000);
     g_stat_days = today - first + 1;
-    int shift = (int)((stat_hourly() ? hour : today - g_stat_days) - base);
+    g_stat_cycle = last ? g_ncycles - 1 : cycle_find(seen);
+    if (g_stat_cycle < 0) g_stat_cycle = g_ncycles - 1;
+    slice_set();
+    if (stat_sliced() && (step != g_slice_step || (kept && (!g_ncycles || llabs(g_cycles[g_stat_cycle].start - seen) > RESET_TOL)))) g_stat_sel = g_stat_drag = 0;
+    if (from_at)
+    {
+        int from = cycle_find(from_at), to = cycle_find(to_at);
+        if (from < 0 || to < 0) g_stat_sel = g_stat_drag = 0;
+        g_stat_grab += from - g_stat_from;
+        g_stat_from = from;
+        g_stat_to = to;
+    }
+    int shift = cyclic ? 0 : (int)((stat_hourly() ? hour : today - g_stat_days) - base);
     g_stat_from -= shift;
     g_stat_to -= shift;
     g_stat_grab -= shift;
@@ -175,7 +465,7 @@ static int stat_load(void)
     if (stat_who() < 0) g_stat_who[0] = 0;
     int a, z;
     stat_window(&a, &z);
-    if (z < 1) { g_stat_page = 0; stat_window(&a, &z); }
+    if (z <= a) { g_stat_page = 0; stat_window(&a, &z); }
     if (g_stat_from < a || g_stat_to >= z) g_stat_sel = g_stat_drag = 0;
     return 1;
 }
@@ -188,7 +478,7 @@ static void stat_hit(float x, float y, float w, float h, int act, int arg)
 
 static DWORD faded(DWORD c, int alpha) { return (c & 0xFFFFFF) | ((DWORD)alpha << 24); }
 
-static float stat_choice(float right, float y, const char *const *names, int n, int on, int act)
+static float stat_choice(float right, float y, const char *const *names, int n, int on, int act, int base)
 {
     float w[4], x = right - 2, total = 4;
     for (int i = 0; i < n; i++) total += w[i] = text_width(names[i], f_small) + 13;
@@ -198,13 +488,15 @@ static float stat_choice(float right, float y, const char *const *names, int n, 
         x -= w[i];
         if (i == on) fill_round(x, y + 2, w[i], 20, 4, C_ALLOC);
         draw_text(names[i], f_small, i == on ? C_TEXT1 : C_TEXT3, x - 5, y + 4, w[i] + 10, 17, 1);
-        stat_hit(x, y, w[i], 24, act, i);
+        stat_hit(x, y, w[i], 24, act, base + i);
     }
     return right - total;
 }
 
 static int more_used(const void *a, const void *b)
 {
+    int last = g_stat[*(const int *)a].rest - g_stat[*(const int *)b].rest;
+    if (last) return last;
     double x = g_stat[*(const int *)a].sum, y = g_stat[*(const int *)b].sum;
     return x < y ? 1 : x > y ? -1 : strcmp(g_stat[*(const int *)a].name, g_stat[*(const int *)b].name);
 }
@@ -225,7 +517,7 @@ static void stat_series(int a, int z)
     for (int i = 0; i < g_nstat; i++)
     {
         int grouped = who < 0 && (g_stat[i].color == C_MUTED || g_nseries == STAT_COLORS);
-        if ((who >= 0 && i != who) || (stat_hourly() && !g_stat[i].hourly)) continue;
+        if ((who >= 0 && i != who) || g_stat[i].rest || stat_lacks(&g_stat[i])) continue;
         Series *s = grouped ? &tail : &g_series[g_nseries++];
         if (!grouped) memset(s, 0, sizeof *s);
         else rest++;
@@ -239,7 +531,6 @@ static void stat_series(int a, int z)
         }
     }
     qsort(g_series, g_nseries, sizeof(Series), more_series);
-    if (!rest) return;
     if (rest > 1)
     {
         sprintf(others, TR("그 외 %d명", "%d others"), rest);
@@ -247,7 +538,17 @@ static void stat_series(int a, int z)
         tail.person = -1;
     }
     tail.color = C_MUTED;
-    g_series[g_nseries++] = tail;
+    if (rest) g_series[g_nseries++] = tail;
+    for (int i = 0; i < g_nstat; i++)
+    {
+        if (!g_stat[i].rest || !stat_cycles() || (who >= 0 && who != i)) continue;
+        Series *s = &g_series[g_nseries++];
+        memset(s, 0, sizeof *s);
+        s->name = stat_name(&g_stat[i]);
+        s->color = C_MUTED;
+        s->person = i;
+        for (int q = a; q < z; q++) s->sum += s->v[q - a] = g_stat[i].cyc[q];
+    }
 }
 
 static int stat_dim(int q) { return g_stat_sel && (q < g_stat_from || q > g_stat_to); }
@@ -290,10 +591,143 @@ static double nice_top(double v)
 
 static void rule(float x, float w, float y, DWORD c) { fill_rect(x, y - 0.5f, w, 1, c); }
 
+static void reset_mark(float x, float top, float base)
+{
+    p_GdipResetPath(g_path);
+    p_GdipAddPathLine(g_path, x - 4, top - 9, x + 4, top - 9);
+    p_GdipAddPathLine(g_path, x + 4, top - 9, x, top - 3);
+    p_GdipClosePathFigure(g_path);
+    p_GdipSetSolidFillColor(g_brush, C_NEW);
+    p_GdipFillPath(g_gfx, g_brush, g_path);
+    for (float y = top - 2; base > 0 && y < base; y += 6) fill_rect(x - 0.5f, y, 1, y + 3 < base ? 3 : base - y, C_NEW);
+}
+
+static double stat_place(i64 sec)
+{
+    if (stat_hourly()) return sec / 3600.0 - (g_stat_hour - HOURS_KEEP + 1);
+    struct tm *t = local_at(sec);
+    if (!t) return -1;
+    int day = (int)days_from_civil(t->tm_year + 1900, t->tm_mon + 1, t->tm_mday);
+    return day - (g_stat_today - g_stat_days + 1) + (t->tm_hour * 3600 + t->tm_min * 60 + t->tm_sec) / 86400.0;
+}
+
+static int resets_in(int from, int to, i64 *first)
+{
+    int n = 0;
+    for (int c = 0; c < g_ncycles; c++)
+    {
+        double at = stat_place(g_cycles[c].start);
+        if (at < from || at >= to + 1) continue;
+        if (!n++ && first) *first = g_cycles[c].start;
+    }
+    return n;
+}
+
+static void scale(float left, float L, float W, float base, float room, double top)
+{
+    char t[48];
+    for (int i = 0; i < 3; i++)
+    {
+        float y = base - room * i / 2;
+        rule(L, W, y, i ? 0xFF2F3136 : C_ALLOC);
+        draw_text(stat_num(top * i / 2, t), f_small, C_TEXT3, left - 14, y - 8, 44, 16, 2);
+    }
+}
+
+static float axis_at(i64 sec, float L, float W)
+{
+    double p = (double)(sec - g_axis_from) / (double)(g_axis_to - g_axis_from);
+    return L + W * (float)(p < 0 ? 0 : p > 1 ? 1 : p);
+}
+
+static void paint_cycles(float left, float right, int a, int z)
+{
+    const float L = left + 34, W = right - L, base = STAT_PLOT_Y + 180, room = 166;
+    int n = z - a, line = *stat_plot() == PLOT_LINE;
+    float x1[DAYS_KEEP], x2[DAYS_KEEP], h1[DAYS_KEEP], h2[DAYS_KEEP];
+    double top = 100;
+    char t[48];
+    for (int i = 0; i < n; i++)
+    {
+        h1[i] = x1[i] = axis_at(g_cycles[a + i].start, L, W);
+        h2[i] = x2[i] = axis_at(g_cycles[a + i].end, L, W);
+    }
+    for (int i = n - 1; i >= 0; i--)
+    {
+        if (i == n - 1 && h2[i] - h1[i] < 6 && h1[i] + 6 <= L + W) h2[i] = h1[i] + 6;
+        if (i < n - 1 && h2[i] > h1[i + 1]) h2[i] = h1[i + 1];
+        if (h2[i] - h1[i] < 6) h1[i] = h2[i] - 6 > L ? h2[i] - 6 : L;
+    }
+    if (line) top = 0;
+    for (int k = 0; k < g_nseries; k++)
+        for (int i = 0; line && i < n; i++)
+            if ((!g_stat || g_series[k].person < 0 || !g_stat[g_series[k].person].rest || g_nseries == 1) && g_series[k].v[i] > top) top = g_series[k].v[i];
+    if (line) top = nice_top(top);
+    scale(left, L, W, base, room, top);
+    if (line && g_stat_sel && g_stat_from < z && g_stat_to >= a)
+    {
+        float p = x1[g_stat_from > a ? g_stat_from - a : 0], q = x2[g_stat_to < z - 1 ? g_stat_to - a : n - 1];
+        fill_rect(p, base - room, q - p > 2 ? q - p : 2, room, 0x24F2F3F5);
+    }
+    for (int pass = 0; line && pass < 2; pass++)
+        for (int k = 0; k < g_nseries; k++)
+        {
+            const Series *s = &g_series[k];
+            int away = g_stat_over >= 0 && s->person != g_stat_over;
+            if (s->person >= 0 && g_stat[s->person].rest && g_nseries > 1) continue;
+            p_GdipResetPath(g_path);
+            if (!pass) p_GdipAddPathLine(g_path, x1[0], base, x1[0], base);
+            for (int i = 0; i < n; i++)
+            {
+                float y = base - (float)(s->v[i] / top) * room, end = i < n - 1 ? x1[i + 1] : x2[i];
+                p_GdipAddPathLine(g_path, x1[i], y, end, y);
+            }
+            if (!pass)
+            {
+                p_GdipAddPathLine(g_path, x2[n - 1], base, x2[n - 1], base);
+                p_GdipClosePathFigure(g_path);
+                p_GdipSetSolidFillColor(g_brush, faded(s->color, away ? 8 : g_nseries > 1 ? 31 : 51));
+                p_GdipFillPath(g_gfx, g_brush, g_path);
+                continue;
+            }
+            p_GdipSetPenColor(g_curve_pen, away ? faded(s->color, 64) : s->color);
+            p_GdipDrawPath(g_gfx, g_curve_pen, g_path);
+        }
+    for (int i = 0; !line && i < n; i++)
+    {
+        float y = base, w = x2[i] - x1[i] - 1.5f;
+        double all = 0;
+        if (w < 2) w = 2;
+        for (int k = 0; k < g_nseries; k++)
+        {
+            const Series *s = &g_series[k];
+            float h = (float)(s->v[i] / top) * room;
+            if (h <= 0) continue;
+            all += s->v[i];
+            y -= h;
+            int away = stat_dim(a + i) || (g_stat_over >= 0 && s->person != g_stat_over);
+            fill_rect(x1[i], y, w, h > 2.5f ? h - 1.5f : h > 1 ? 1 : h, away ? faded(s->color, 77) : s->color);
+        }
+        stat_num(all, t);
+        float tw = text_width(t, f_small);
+        if (all <= 0 || w < tw) continue;
+        fill_rect(x1[i] + w / 2 - tw / 2 - 1, y - 14, tw + 2, 11, C_BG);
+        draw_text(t, f_small, stat_dim(a + i) ? C_TEXT3 : C_TEXT2, x1[i] + w / 2 - 30, y - 17, 60, 16, 1);
+    }
+    for (int i = 0; i < n; i++) stat_hit(h1[i], base - room - 4, h2[i] - h1[i], room + 4, STAT_CELL, a + i);
+    int days = (int)((g_axis_to - g_axis_from + 43200) / 86400), every = days <= 31 ? 5 : 14;
+    for (int d = days - 1; d >= 0; d -= every)
+    {
+        float x = axis_at(g_axis_from + (i64)d * 86400 + 43200, L, W);
+        moment_day(g_axis_from + (i64)d * 86400 + 43200, t);
+        if (x > L + 14) draw_text(t, f_small, C_TEXT3, x > right - 18 ? right - 58 : x - 30, base + 4, 60, 16, x > right - 18 ? 2 : 1);
+    }
+}
+
 static void paint_plot(float left, float right, int a, int z)
 {
     const float L = left + 34, W = right - L, base = STAT_PLOT_Y + 180, room = 166;
-    int n = z - a, line = g_stat_plot == PLOT_LINE;
+    int n = z - a, line = *stat_plot() == PLOT_LINE;
     char t[48];
     float px[DAYS_KEEP], py[DAYS_KEEP], gap = n > 1 ? (W - 8) / (n - 1) : W, slot = W / n, bw = slot - (slot < 8 ? 1 : 3);
     double top = 0;
@@ -310,12 +744,7 @@ static void paint_plot(float left, float right, int a, int z)
         px[i] = !line ? L + slot * (i + 0.5f) : n > 1 ? L + 4 + gap * i : L + W / 2;
     }
     top = nice_top(top);
-    for (int i = 0; i < 3; i++)
-    {
-        float y = base - room * i / 2;
-        rule(L, W, y, i ? 0xFF2F3136 : C_ALLOC);
-        draw_text(stat_num(top * i / 2, t), f_small, C_TEXT3, left - 14, y - 8, 44, 16, 2);
-    }
+    scale(left, L, W, base, room, top);
     if (line && g_stat_sel && g_stat_from < z && g_stat_to >= a)
     {
         float x1 = px[g_stat_from > a ? g_stat_from - a : 0], x2 = px[g_stat_to < z - 1 ? g_stat_to - a : n - 1];
@@ -358,14 +787,35 @@ static void paint_plot(float left, float right, int a, int z)
             fill_rect(px[i] - bw / 2, y, bw, h > 2.5f ? h - 1.5f : h > 1 ? 1 : h, away ? faded(s->color, 77) : s->color);
         }
     }
-    int every = stat_hourly() ? 3 : n <= 8 ? 1 : n <= 16 ? 2 : n <= 31 ? 7 : 14;
+    for (int c = 0; !stat_sliced() && c < g_ncycles; c++)
+    {
+        double at = stat_place(g_cycles[c].start) - a;
+        if (at < 0 || at >= n) continue;
+        float x = !line ? L + slot * (float)at : L + 4 + gap * (float)(at - 0.5);
+        reset_mark(x < L + 4 && line ? L + 4 : x > right - 4 ? right - 4 : x, base - room, n > 40 ? 0 : base);
+    }
+    int every = stat_hourly() ? 3 : n <= 8 ? 1 : n <= 16 ? 2 : n <= 31 ? 5 : 14;
+    float drawn = -99;
     for (int i = 0; i < n; i++)
     {
         float x = line ? px[i] - gap / 2 : L + slot * i, w = line ? gap : slot;
         if (x < L) { w -= L - x; x = L; }
         stat_hit(x, base - room - 4, w, room + 4, STAT_CELL, a + i);
+        if (stat_sliced())
+        {
+            i64 at = g_slice_from + i * g_slice_step;
+            struct tm *c = local_at(at * 3600);
+            int hour = c ? c->tm_hour : 0;
+            if (g_slice_step == 1 ? hour % 6 : g_slice_step < 24 && hour >= g_slice_step) continue;
+            if (px[i] - drawn < 38 || px[i] < L + 12 || px[i] > right - 12) continue;
+            drawn = px[i];
+            if (g_slice_step == 1 && hour) hour_name(at, t);
+            else moment_day(at * 3600, t);
+            draw_text(t, f_small, C_TEXT3, px[i] - 30, base + 4, 60, 16, 1);
+            continue;
+        }
         if ((n - 1 - i) % every) continue;
-        int last = i == n - 1 && n > 1 && (line || n > 40);
+        int last = i == n - 1 && n > 1 && (line || n > 24);
         stat_date(a + i, t);
         draw_text(t, f_small, C_TEXT3, last ? right - 58 : px[i] - 30, base + 4, 60, 16, last ? 2 : 1);
     }
@@ -400,82 +850,23 @@ static DWORD heat_cell(float x, float y, float w, float h, int q, double most)
     return dim ? faded(C_TEXT1, 110) : ink;
 }
 
-static void paint_calendar(float left, float right, int a, int z)
+static void corner(float x, float y, DWORD c)
 {
-    const float Y = STAT_PLOT_Y, H = STAT_PLOT_H, G = 4;
+    p_GdipResetPath(g_path);
+    p_GdipAddPathLine(g_path, x - 7, y, x, y);
+    p_GdipAddPathLine(g_path, x, y, x, y + 7);
+    p_GdipClosePathFigure(g_path);
+    p_GdipSetSolidFillColor(g_brush, c);
+    p_GdipFillPath(g_gfx, g_brush, g_path);
+}
+
+static void paint_calendar(float left, float right, int z)
+{
+    const float Y = STAT_PLOT_Y, H = STAT_PLOT_H;
     char t[48], num[24];
-    double most = stat_hourly() ? 1 : 5;
+    double most = 5;
     for (int q = 0; q < stat_count(); q++)
         if (stat_total(q) > most) most = stat_total(q);
-    if (g_stat_span == SPAN_DAY)
-    {
-        float w = (right - left - 7 * G) / 8, h = (H - 2 * G) / 3;
-        for (int q = a; q < z; q++)
-        {
-            float x = left + (q - a) % 8 * (w + G), y = Y + (q - a) / 8 * (h + G);
-            DWORD ink = heat_cell(x, y, w, h, q, most);
-            stat_date(q, t);
-            draw_text(t, f_small, ink, x, y + h / 2 - 17, w, 16, 1);
-            draw_text(stat_num(stat_total(q), num), f_bold, ink, x, y + h / 2, w, 18, 1);
-        }
-        return;
-    }
-    if (g_stat_span == SPAN_WEEK)
-    {
-        float w = (right - left - 6 * G) / 7;
-        int stacked = 0;
-        for (int q = a; q < z; q++)
-        {
-            stat_date(q, t);
-            lstrcatA(t, " ");
-            lstrcatA(t, stat_weekday(q));
-            if (text_width(t, f_small) > w) stacked = 1;
-        }
-        for (int q = a; q < z; q++)
-        {
-            int rows = g_nseries > 1 ? g_nseries > 7 ? 7 : g_nseries : 0;
-            float x = left + (q - a) * (w + G), y = Y + (H - 48 - rows * 17 + stacked * 16) / 2;
-            DWORD ink = heat_cell(x, Y, w, H, q, most);
-            stat_date(q, t);
-            if (stacked) draw_text(stat_weekday(q), f_small, ink, x, y - 16, w, 16, 1);
-            else
-            {
-                lstrcatA(t, " ");
-                lstrcatA(t, stat_weekday(q));
-            }
-            draw_text(t, f_small, ink, x, y, w, 16, 1);
-            draw_text(stat_num(stat_total(q), num), f_name, ink, x, y + 17, w, 22, 1);
-            for (int k = 0; k < rows; k++)
-            {
-                stat_num(g_series[k].v[q - a], num);
-                float tw = text_width(num, f_small) + 9, rx = x + (w - tw) / 2, ry = y + 46 + k * 17;
-                fill_round(rx - 1, ry + 3, 9, 9, 2, faded(0, stat_dim(q) ? 30 : 90));
-                fill_round(rx, ry + 4, 7, 7, 2, stat_dim(q) ? faded(g_series[k].color, 89) : g_series[k].color);
-                draw_text(num, f_small, ink, rx + 9, ry, tw, 16, 0);
-            }
-        }
-        return;
-    }
-    if (g_stat_span == SPAN_MONTH)
-    {
-        float w = (right - left - 44 - 6 * G) / 7, h = (H - 18 - 3 * G) / 4;
-        for (int i = 0; i < 28; i++)
-        {
-            int q = z - 28 + i;
-            float x = left + i % 7 * (w + G), y = Y + 18 + i / 7 * (h + G);
-            if (i < 7) draw_text(stat_weekday(q), f_small, C_TEXT3, x, Y - 1, w, 16, 1);
-            stat_date(q, t);
-            DWORD ink = q < 0 ? C_MUTED : heat_cell(x, y, w, h, q, most);
-            if (q < 0) fill_round(x, y, w, h, 5, C_VOID);
-            draw_text(t, f_small, q < 0 ? 0xFF5C6068 : ink, x, y + h / 2 - 17, w, 16, 1);
-            if (q >= 0) draw_text(stat_num(stat_total(q), num), f_bold, ink, x, y + h / 2 - 1, w, 18, 1);
-            if (i % 7 < 6 || q < 0) continue;
-            draw_text(stat_num(stat_sum(q - 6, q), num), f_small, C_TEXT1, right - 42, y + h / 2 - 8, 44, 16, 1);
-            stat_hit(right - 40, y, 40, h, STAT_WEEK, q);
-        }
-        draw_text(TR("합계", "Total"), f_small, C_TEXT3, right - 42, Y - 1, 44, 16, 1);
-        return;
-    }
     float side = g_lang ? 26 : 18, w = (right - left - side - 12 * 3) / 13, h = (H - 16 - 6 * 3) / 7;
     for (int i = 0; i < 91; i++)
     {
@@ -491,6 +882,7 @@ static void paint_calendar(float left, float right, int a, int z)
         DWORD ink = heat_cell(x, y, w, h, q, most);
         sprintf(num, "%.0f", stat_total(q));
         draw_text(num, f_small, ink, x, y + h / 2 - 8, w, 16, 1);
+        if (resets_in(q, q, NULL)) corner(x + w - 2.5f, y + 2.5f, faded(C_TEXT1, stat_dim(q) ? 110 : 255));
     }
 }
 
@@ -498,34 +890,37 @@ static void paint_people(int from, int to, double weeks)
 {
     int *order = (int *)malloc(sizeof(int) * (g_nstat + 1)), who = stat_who();
     const float L = 20, Y = STAT_LIST_Y, W = STAT_LEFT_W, H = STAT_LIST_H;
-    float over = g_nstat * STAT_ROW_H - H;
+    int shown = 0;
+    float over;
     double all = 0;
     char num[24];
     if (!order) return;
     for (int i = 0; i < g_nstat; i++)
     {
-        order[i] = i;
-        g_stat[i].sum = 0;
-        for (int q = from; q <= to; q++) g_stat[i].sum += stat_at(&g_stat[i], q);
+        if (!stat_shown(i)) continue;
+        g_stat[i].sum = stat_part(i, from, to);
+        if (g_stat[i].rest && g_stat[i].sum < 0.05 && i != who) continue;
+        order[shown++] = i;
         all += g_stat[i].sum;
     }
-    qsort(order, g_nstat, sizeof(int), more_used);
+    over = shown * STAT_ROW_H - H;
+    qsort(order, shown, sizeof(int), more_used);
     if (g_stat_scroll > over) g_stat_scroll = over;
-    if (g_stat_scroll < 0 || g_nstat < 5) g_stat_scroll = 0;
-    p_GdipSetClipRect(g_gfx, 0, Y, L + W + 14, H, 0);
-    for (int k = 0; k < g_nstat; k++)
+    if (g_stat_scroll < 0 || over <= STAT_ROW_H / 4.0f) g_stat_scroll = 0;
+    p_GdipSetClipRect(g_gfx, 0, Y, L + W + 14, H + 2, 0);
+    for (int k = 0; k < shown; k++)
     {
         const Stat *p = &g_stat[order[k]];
         float y = Y + k * STAT_ROW_H - g_stat_scroll;
         if (y + STAT_ROW_H <= Y || y >= Y + H) continue;
-        int on = who == order[k], off = who >= 0 && !on, none = stat_hourly() && !p->hourly;
+        int on = who == order[k], off = who >= 0 && !on, none = stat_lacks(p);
         DWORD c = off ? faded(p->color, 115) : p->color, ink = off ? faded(C_TEXT1, 115) : C_TEXT1;
         if (on || (g_stat_over == order[k])) fill_round(L - 8, y, W + 16, STAT_ROW_H - 3, 6, C_FIELD);
-        if (none) lstrcpyA(num, TR("시간별 기록 없음", "No hourly data"));
+        if (none) lstrcpyA(num, stat_hourly() ? TR("시간별 기록 없음", "No hourly data") : TR("주기별 기록 없음", "No cycle data"));
         else stat_num(p->sum / weeks, num);
         float nw = text_width(num, none ? f_small : f_bold);
         fill_round(L, y + 9, 10, 10, 3, c);
-        draw_text(p->name, f_text, ink, L + 13, y + 5, W - nw - 18, 18, 0);
+        draw_text(stat_name(p), f_text, ink, L + 13, y + 5, W - nw - 18, 18, 0);
         draw_text(num, none ? f_small : f_bold, none ? C_TEXT3 : ink, L + W - nw - 6, y + (none ? 6 : 5), nw + 8, 18, 2);
         fill_round(L, y + 26, W, 3, 1.5f, C_TRACK);
         if (all > 0) fill_round(L, y + 26, (float)(W * p->sum / all), 3, 1.5f, c);
@@ -533,9 +928,9 @@ static void paint_people(int from, int to, double weeks)
         stat_hit(L - 8, top, W + 16, end - top, STAT_PERSON, order[k]);
     }
     p_GdipResetClip(g_gfx);
-    if (g_nstat > 4 && over > 0)
+    if (over > STAT_ROW_H / 4.0f)
     {
-        float size = H * H / (g_nstat * STAT_ROW_H);
+        float size = H * H / (shown * STAT_ROW_H);
         if (size < 20) size = 20;
         fill_round(L + W + 10, Y + (H - size) * g_stat_scroll / over, 4, size, 2, C_ALLOC);
     }
@@ -544,6 +939,7 @@ static void paint_people(int from, int to, double weeks)
 
 static float summary(float x, const char *label, const char *value)
 {
+    if (x + text_width(label, f_small) + text_width(value, f_bold) > g_stat_w - 16) return x;
     draw_text(label, f_small, C_TEXT3, x, 309, 220, 16, 0);
     x += text_width(label, f_small) + 1;
     draw_text(value, f_bold, C_TEXT1, x, 308, 220, 18, 0);
@@ -553,12 +949,91 @@ static float summary(float x, const char *label, const char *value)
 static void stat_length(int len, char *out)
 {
     if (stat_hourly()) sprintf(out, TR("%d시간", len == 1 ? "%d hour" : "%d hours"), len);
-    else if (len == 28) lstrcpyA(out, TR("4주", "4 weeks"));
     else sprintf(out, TR("%d일", len == 1 ? "%d day" : "%d days"), len);
+}
+
+static double spent_by(int c, i64 sec)
+{
+    int who = stat_who(), hours = (int)((g_cycles[c].end + 3599) / 3600 - g_cycles[c].start / 3600), stop = (int)((sec + 1800) / 3600);
+    double part = 0, all = 0, total = 0;
+    for (int i = 0; i < g_nstat; i++)
+    {
+        if (who < 0 ? !stat_shown(i) : i != who) continue;
+        total += g_stat[i].cyc[c];
+        for (int h = 0; !g_stat[i].rest && h < hours; h++)
+        {
+            double v = hour_part(&g_stat[i], c, g_cycles[c].start / 3600 + h);
+            all += v;
+            if (h < stop) part += v;
+        }
+    }
+    return stop >= hours ? total : all > 0 ? total * part / all : -1;
+}
+
+static void versus(float x, const char *label, double gap, const char *form)
+{
+    char num[24], t[64];
+    stat_num(fabs(gap), num);
+    if (strcmp(num, "0%") == 0) lstrcpyA(t, TR("같음", "Same"));
+    else sprintf(t, form, num, gap < 0 ? TR("덜 씀", "less") : TR("더 씀", "more"));
+    summary(x, label, t);
+}
+
+static void summary_cycle(int c)
+{
+    char t[64];
+    int live = cycle_live(c);
+    i64 took = g_cycles[c].end - g_cycles[c].start;
+    span_text(took, t);
+    float x = summary(18, live ? TR("지난 시간", "Elapsed") : TR("기간", "Length"), t);
+    if (stat_sliced())
+    {
+        int best = 0;
+        char num[24], at[48];
+        for (int q = 1; q < g_slice_n; q++)
+            if (stat_total(q) > stat_total(best)) best = q;
+        stat_date(best, at);
+        sprintf(t, "%s · %s", at, stat_num(stat_total(best), num));
+        if (stat_total(best) > 0) x = summary(x, TR("가장 바쁜 때", "Busiest time"), t);
+    }
+    if (!c) return;
+    int who = stat_who();
+    double now = 0, was = spent_by(c - 1, live ? took : g_cycles[c - 1].end - g_cycles[c - 1].start + 3600);
+    for (int i = 0; i < g_nstat; i++)
+        if (who < 0 ? stat_shown(i) : i == who) now += g_stat[i].cyc[c];
+    if (was >= 0) versus(x, live ? TR("직전 주기 같은 때보다", "vs the last cycle by now") : TR("직전 주기보다", "vs the cycle before"), now - was, "%s %s");
+}
+
+static void summary_cycles(int from, int to)
+{
+    char t[96], day[32], num[32];
+    int n = to - from + 1, ended = 0, best = -1;
+    i64 sum = 0;
+    for (int c = from; c <= to; c++)
+    {
+        i64 took = g_cycles[c].end - g_cycles[c].start;
+        if (cycle_live(c)) continue;
+        ended++;
+        sum += took;
+        if (best < 0 || took < g_cycles[best].end - g_cycles[best].start) best = c;
+    }
+    sprintf(t, TR("%d개", "%d"), n);
+    float x = summary(18, TR("주기", "Cycles"), t);
+    if (!ended) return;
+    span_text(sum / ended, t);
+    x = summary(x, TR("평균 기간", "Average length"), t);
+    moment_day(g_cycles[best].start, day);
+    span_text(g_cycles[best].end - g_cycles[best].start, num);
+    sprintf(t, "%s · %s", day, num);
+    summary(x, TR("가장 짧은 주기", "Shortest"), t);
 }
 
 static void paint_summary(int from, int to, double weeks)
 {
+    if (stat_cycles() && from < to) { summary_cycles(from, to); return; }
+    if (stat_cycles() || (stat_sliced() && !g_stat_sel)) { summary_cycle(stat_cycles() ? from : g_stat_cycle); return; }
+    int resets = stat_sliced() ? 0 : resets_in(from, to, NULL);
+    i64 when = 0;
     int len = to - from + 1, best = from;
     char t[96], label[64], num[24], span[24];
     double sum = stat_sum(from, to);
@@ -567,21 +1042,27 @@ static void paint_summary(int from, int to, double weeks)
         if (stat_total(q) > stat_total(best)) best = q;
     if (len > 1)
     {
-        x = summary(x, stat_hourly() ? TR("시간 평균", "Hourly average") : TR("하루 평균", "Daily average"), stat_num(sum / len, num));
+        x = summary(x, stat_hourly() ? TR("시간 평균", "Hourly average") : stat_sliced() ? TR("구간 평균", "Average") : TR("하루 평균", "Daily average"), stat_num(sum / len, num));
         stat_date(best, t);
         lstrcatA(t, " · ");
         lstrcatA(t, stat_num(stat_total(best), num));
-        x = summary(x, stat_hourly() ? TR("가장 바쁜 시간", "Busiest hour") : TR("가장 바쁜 날", "Busiest day"), sum > 0 ? t : "-");
+        x = summary(x, stat_hourly() ? TR("가장 바쁜 시간", "Busiest hour") : stat_sliced() ? TR("가장 바쁜 때", "Busiest time") : TR("가장 바쁜 날", "Busiest day"), sum > 0 ? t : "-");
     }
-    if (from - len < 0) return;
+    if (resets)
+    {
+        resets_in(from, to, &when);
+        struct tm *c = local_at(when);
+        if (resets == 1 && c) sprintf(t, stat_hourly() || len == 1 ? "%02d:%02d" : "%d/%d", len == 1 || stat_hourly() ? c->tm_hour : c->tm_mon + 1, len == 1 || stat_hourly() ? c->tm_min : c->tm_mday);
+        else sprintf(t, TR("%d번", "%d"), resets);
+    }
+    if (from - len < 0) { if (resets) summary(x, TR("초기화", "Resets"), t); return; }
+    if (resets) x = summary(x, TR("초기화", "Resets"), t);
     double gap = (sum - stat_sum(from - len, from - 1)) / weeks;
-    stat_num(fabs(gap), num);
     stat_length(len, span);
-    if (len == 1) lstrcpyA(label, stat_hourly() ? TR("한 시간 전보다", "vs the hour before") : TR("전날보다", "vs the day before"));
+    if (stat_sliced()) lstrcpyA(label, len == 1 ? TR("바로 앞보다", "vs the one before") : TR("같은 길이의 앞 구간보다", "vs the same length before"));
+    else if (len == 1) lstrcpyA(label, stat_hourly() ? TR("한 시간 전보다", "vs the hour before") : TR("전날보다", "vs the day before"));
     else sprintf(label, TR("직전 %s보다", "vs the previous %s"), span);
-    if (strcmp(num, "0%") == 0) lstrcpyA(t, TR("같음", "Same"));
-    else sprintf(t, weeks > 1 ? TR("주 %s %s", "%s %s a week") : "%s %s", num, gap < 0 ? TR("덜 씀", "less") : TR("더 씀", "more"));
-    summary(x, label, t);
+    versus(x, label, gap, weeks > 1 ? TR("주 %s %s", "%s %s a week") : "%s %s");
 }
 
 static void tip_box(float x, float y, float w, float h, float *left, float *top)
@@ -599,13 +1080,26 @@ static void tip_box(float x, float y, float w, float h, float *left, float *top)
 static void paint_tip(int a)
 {
     const Hit *h = NULL;
-    char t[96], num[24], line[200];
+    char t[96], num[48], line[200];
     float x, y;
     for (int i = 0; i < g_nstat_hits; i++)
         if (g_stat_hits[i].act == STAT_CELL && g_stat_hits[i].arg == g_stat_tip) h = &g_stat_hits[i];
     if (!h || g_stat_drag) return;
     stat_long_date(g_stat_tip, t);
-    if (!stat_hourly()) sprintf(t + strlen(t), " (%s)", stat_weekday(g_stat_tip));
+    if (!stat_hourly() && stat_tab() != TAB_CYCLES) sprintf(t + strlen(t), " (%s)", stat_weekday(g_stat_tip));
+    char extra[4][64];
+    int more = 0;
+    if (stat_cycles())
+    {
+        span_text(g_cycles[g_stat_tip].end - g_cycles[g_stat_tip].start, num);
+        sprintf(extra[more++], "%s %s", cycle_live(g_stat_tip) ? TR("지난 시간", "Elapsed") : TR("기간", "Length"), num);
+    }
+    for (int c = 0; stat_tab() != TAB_CYCLES && c < g_ncycles && more < 4; c++)
+    {
+        double at = stat_place(g_cycles[c].start);
+        struct tm *m = local_at(g_cycles[c].start);
+        if (m && at >= g_stat_tip && at < g_stat_tip + 1) sprintf(extra[more++], TR("%02d:%02d 초기화", "Reset at %02d:%02d"), m->tm_hour, m->tm_min);
+    }
     sprintf(line, "%s · %s", t, stat_num(stat_total(g_stat_tip), num));
     float w = text_width(line, f_bold);
     int rows = 0;
@@ -616,8 +1110,10 @@ static void paint_tip(int a)
         float rw = text_width(g_series[k].name, f_small) + text_width(stat_num(g_series[k].v[g_stat_tip - a], num), f_small) + 22;
         if (rw > w) w = rw;
     }
-    if (w > 260) w = 260;
-    tip_box(h->x + h->w / 2 + 12, STAT_PLOT_Y + 8, w + 16, 28 + rows * 17, &x, &y);
+    for (int i = 0; i < more; i++)
+        if (text_width(extra[i], f_small) + 4 > w) w = text_width(extra[i], f_small) + 4;
+    if (w > 280) w = 280;
+    tip_box(h->x + h->w / 2 + 12, STAT_PLOT_Y + 8, w + 16, 28 + (rows + more) * 17, &x, &y);
     draw_text(line, f_bold, C_TEXT1, x + 7, y + 5, w + 8, 18, 0);
     y += 23;
     for (int k = 0; k < g_nseries; k++)
@@ -630,26 +1126,31 @@ static void paint_tip(int a)
         draw_text(num, f_small, C_TEXT1, x + w - nw + 4, y, nw + 6, 16, 2);
         y += 17;
     }
+    for (int i = 0; i < more; i++, y += 17) draw_text(extra[i], f_small, stat_cycles() ? C_TEXT2 : C_NEW, x + 7, y, w + 6, 16, 0);
 }
 
 static void paint_info(float x)
 {
     const char *lines[] = {
         TR("%는 이 앱이 계산한 추정값", "Percentages are estimates"),
-        TR("PC에서 쓴 Codex만 집계, \"기타\"는 제외", "Codex on your PCs only, without \"Other\""),
+        TR("PC에서 쓴 Codex만 집계, \"기타\"는 주기별에만 표시", "Codex on your PCs only, \"Other\" shows in Cycles"),
         TR("주중에 초기화되면 7일 합계가 100%를 넘기도 함", "An early reset can push 7 days over 100%"),
-        TR("시간별 기록은 최근 48시간", "Hourly data covers the last 48 hours")};
+        TR("24시간은 최근 48시간, 나머지는 최근 90일까지", "24h covers the last 48 hours, the rest 90 days"),
+        TR("지난 주기의 시간별 흐름은 기록이 있는 만큼 표시", "Past cycles show hourly data where recorded")};
     float w = 0, left, top;
-    for (int i = 0; i < 4; i++)
+    for (int i = 0; i < 5; i++)
         if (text_width(lines[i], f_small) > w) w = text_width(lines[i], f_small);
-    tip_box(x, 40, w + 14, 82, &left, &top);
-    for (int i = 0; i < 4; i++) draw_text(lines[i], f_small, C_TEXT1, left + 6, top + 6 + i * 18, w + 8, 16, 0);
+    tip_box(x, 40, w + 14, 100, &left, &top);
+    for (int i = 0; i < 5; i++) draw_text(lines[i], f_small, C_TEXT1, left + 6, top + 6 + i * 18, w + 8, 16, 0);
 }
 
 static float paint_stats(float H)
 {
-    const char *spans[] = {TR("24시간", "24h"), TR("7일", "7d"), TR("4주", "4w"), TR("90일", "90d")};
-    const char *plots[] = {TR("선", "Line"), TR("막대", "Bars"), TR("달력", "Calendar")};
+    const char *tabs[] = {TR("24시간", "24h"), TR("일별", "Daily"), TR("주기별", "Cycles"), TR("달력", "Calendar")};
+    const char *spans[] = {TR("7일", "7d"), TR("30일", "30d"), TR("90일", "90d")};
+    const char *plots[] = {TR("선", "Line"), TR("막대", "Bars")};
+    const char *ranges[] = {stat_sliced() && g_ncycles && !cycle_live(g_stat_cycle) ? TR("지난 주기", "Past") : TR("현재 주기", "Current"), spans[1], spans[2]};
+    int tab = stat_tab();
     const float left = 270, right = g_stat_w - 20;
     char t[160], from_text[32], to_text[32], num[24], span[24];
     int a, z;
@@ -663,22 +1164,46 @@ static float paint_stats(float H)
     float info = 36 + text_width(TR("통계", "Statistics"), f_name);
     draw_text(ICON_INFO, f_icon, C_TEXT3, info, 19, 22, 20, 1);
     stat_hit(info, 12, 24, 28, STAT_INFO, 0);
-    stat_choice(right, 14, spans, 4, g_stat_span, STAT_SPAN);
+    stat_choice(right, 14, tabs, 4, tab, STAT_TAB, 0);
     stat_window(&a, &z);
+    float used = right;
+    if (tab == TAB_CALENDAR)
+    {
+        const char *mark = TR("초기화한 날", "Reset day");
+        used = right - text_width(mark, f_small) - 14;
+        if (g_ncycles && g_nstat)
+        {
+            corner(used + 9, 59, C_TEXT1);
+            draw_text(mark, f_small, C_TEXT3, used + 10, 54, right - used, 16, 0);
+        }
+    }
+    else used = stat_choice(right, 50, plots, 2, *stat_plot(), STAT_PLOT, 0);
+    if (tab == TAB_DAYS) used = stat_choice(used - 8, 50, spans, 3, g_stat_span - SPAN_WEEK, STAT_SPAN, SPAN_WEEK);
+    if (tab == TAB_CYCLES) used = stat_choice(used - 8, 50, ranges, 3, g_stat_span - SPAN_CYCLE, STAT_SPAN, SPAN_CYCLE);
     if (!g_nstat || z <= a)
     {
         draw_text(TR("아직 기록 없음", "Nothing recorded yet"), f_text, C_TEXT2, 0, STAT_H / 2 - 10, g_stat_w, 20, 1);
         return STAT_H;
     }
     int from = g_stat_sel ? g_stat_from : a, to = g_stat_sel ? g_stat_to : z - 1, len = to - from + 1, who = stat_who();
-    double weeks = !stat_hourly() && len > 7 ? len / 7.0 : 1;
+    double weeks = stat_weeks(len);
     stat_series(a, z);
-    draw_text(g_nseries ? stat_num(stat_sum(from, to) / weeks, num) : "-", f_big, C_TEXT1, 15, 44, STAT_LEFT_W, 46, 0);
+    draw_text(g_nseries ? stat_num(stat_whole(from, to) / weeks, num) : "-", f_big, C_TEXT1, 15, 44, STAT_LEFT_W, 46, 0);
     stat_date(from, from_text);
     stat_date(to, to_text);
     stat_length(len, span);
     t[0] = 0;
-    if (!g_stat_sel) { sprintf(t, "%.*s", 100, who < 0 ? TR("모두", "Everyone") : g_stat[who].name); lstrcatA(t, " · "); }
+    if (!g_stat_sel && !(stat_sliced() && who < 0)) { sprintf(t, "%.*s", 100, who < 0 ? TR("모두", "Everyone") : stat_name(&g_stat[who])); lstrcatA(t, " · "); }
+    if (stat_sliced() && !g_stat_sel) { cycle_range(g_stat_cycle, who >= 0, t + strlen(t)); len = 0; }
+    else if (stat_cycles() && g_stat_sel && len == 1) { cycle_range(from, 0, t); len = 0; }
+    else if (stat_cycles())
+    {
+        if (g_stat_sel) sprintf(t + strlen(t), "%s – %s · ", from_text, to_text);
+        lstrcatA(t, TR("주기 평균", "cycle average"));
+        len = 0;
+    }
+    else if (stat_sliced() && len == 1) { stat_long_date(from, t); len = 0; }
+    else if (stat_sliced()) { sprintf(t, TR("%s – %s 합계", "%s – %s"), from_text, to_text); len = 0; }
     if (len == 1) lstrcatA(t, from_text);
     if (len == 1 && !stat_hourly()) sprintf(t + strlen(t), " (%s)", stat_weekday(from));
     if (len > 1 && g_stat_sel) sprintf(t + strlen(t), "%s – %s · ", from_text, to_text);
@@ -694,25 +1219,42 @@ static float paint_stats(float H)
         stat_hit(16 + STAT_LEFT_W - cw, 82, cw + 10, 24, STAT_CLEAR, 0);
     }
     paint_people(from, to, weeks);
-    stat_long_date(a, from_text);
-    stat_long_date(z - 1, to_text);
-    if (z - a > 1) sprintf(t, "%s – %s", from_text, to_text);
+    int older = a > 0, newer = g_stat_page > 0;
+    if (stat_cycles())
+    {
+        moment_day(g_axis_from, from_text);
+        moment_day(g_axis_to - 43200, to_text);
+        older = a > 0 && g_axis_from > day_epoch(g_stat_today + 1 - DAYS_KEEP);
+    }
+    else if (!stat_sliced())
+    {
+        stat_long_date(a, from_text);
+        stat_long_date(z - 1, to_text);
+    }
+    else
+    {
+        older = g_stat_cycle > 0;
+        newer = g_stat_cycle < g_ncycles - 1;
+    }
+    if (stat_sliced()) cycle_range(g_stat_cycle, 1, t);
+    else if (stat_cycles() || z - a > 1) sprintf(t, "%s – %s", from_text, to_text);
     else lstrcpyA(t, from_text);
     float tw = text_width(t, f_bold);
-    draw_text(ICON_LEFT, f_chev, a > 0 ? C_TEXT2 : C_ALLOC, left - 4, 57, 20, 14, 1);
-    if (a > 0) stat_hit(left - 6, 48, 24, 28, STAT_OLDER, 0);
+    draw_text(ICON_LEFT, f_chev, older ? C_TEXT2 : C_ALLOC, left - 4, 57, 20, 14, 1);
+    if (older) stat_hit(left - 6, 48, 24, 28, STAT_OLDER, 0);
     draw_text(t, f_bold, C_TEXT1, left + 16, 53, tw + 8, 18, 0);
-    draw_text(ICON_RIGHT, f_chev, g_stat_page ? C_TEXT2 : C_ALLOC, left + 16 + tw, 57, 20, 14, 1);
-    if (g_stat_page) stat_hit(left + 14 + tw, 48, 24, 28, STAT_NEWER, 0);
-    float used = stat_choice(right, 50, plots, 3, g_stat_plot, STAT_PLOT);
-    if (!stat_hourly() && !g_stat_page && g_stat_days < SPANS[g_stat_span])
+    draw_text(ICON_RIGHT, f_chev, newer ? C_TEXT2 : C_ALLOC, left + 16 + tw, 57, 20, 14, 1);
+    if (newer) stat_hit(left + 14 + tw, 48, 24, 28, STAT_NEWER, 0);
+    if (!stat_hourly() && tab != TAB_CYCLES && !g_stat_page && g_stat_days < SPANS[g_stat_span])
     {
         stat_date(0, from_text);
         sprintf(t, TR("%s부터 기록", "Recorded since %s"), from_text);
-        draw_text(t, f_small, C_TEXT3, left + 38 + tw, 54, used - left - 40 - tw, 16, 0);
+        if (text_width(t, f_small) < used - left - 44 - tw) draw_text(t, f_small, C_TEXT3, left + 38 + tw, 54, used - left - 40 - tw, 16, 0);
     }
-    if (!g_nseries) draw_text(TR("시간별 기록 없음", "No hourly data"), f_text, C_TEXT2, left, STAT_PLOT_Y + STAT_PLOT_H / 2 - 10, right - left, 20, 1);
-    else if (g_stat_plot == PLOT_CALENDAR) paint_calendar(left, right, a, z);
+    if (!g_nseries) draw_text(tab == TAB_CYCLES ? TR("주기별 기록 없음", "No cycle data") : TR("시간별 기록 없음", "No hourly data"), f_text, C_TEXT2, left, STAT_PLOT_Y + STAT_PLOT_H / 2 - 10, right - left, 20, 1);
+    else if (tab == TAB_CALENDAR) paint_calendar(left, right, z);
+    else if (stat_cycles()) paint_cycles(left, right, a, z);
+    else if (stat_sliced() && stat_sum(a, z - 1) <= 0) draw_text(TR("이 주기의 시간별 기록 없음", "No hourly data for this cycle"), f_text, C_TEXT2, left, STAT_PLOT_Y + STAT_PLOT_H / 2 - 10, right - left, 20, 1);
     else paint_plot(left, right, a, z);
     rule(20, g_stat_w - 40, 298, 0xFF2F3136);
     if (g_nseries) paint_summary(from, to, weeks);
@@ -783,7 +1325,7 @@ static void stats_close(void)
     DestroyWindow(w);
     free(g_stat);
     g_stat = NULL;
-    g_nstat = g_stat_today = 0;
+    g_nstat = g_stat_today = g_ncycles = g_stat_cycle = g_slice_n = 0;
 }
 
 static void stats_open(void)
@@ -814,22 +1356,31 @@ static void stats_open(void)
 
 static void stat_action(int act, int arg)
 {
-    if (act == STAT_SPAN && arg != g_stat_span)
+    if (act == STAT_TAB && arg != stat_tab())
     {
+        act = STAT_SPAN;
+        arg = arg == TAB_HOURS ? SPAN_DAY : arg == TAB_DAYS ? g_stat_days_span : arg == TAB_CYCLES ? g_stat_cycle_span : SPAN_CALENDAR;
+    }
+    if (act == STAT_SPAN && (arg != g_stat_span || arg == SPAN_CYCLE))
+    {
+        g_stat_cycle = stat_cycles() && g_stat_sel && arg == SPAN_CYCLE ? g_stat_to : g_ncycles - 1;
         g_stat_span = arg;
+        if (stat_tab() == TAB_DAYS) g_stat_days_span = arg;
+        if (stat_tab() == TAB_CYCLES) g_stat_cycle_span = arg;
         g_stat_sel = g_stat_page = 0;
+        slice_set();
         ui_save();
     }
-    if (act == STAT_PLOT) { g_stat_plot = arg; ui_save(); }
-    if (act == STAT_OLDER || act == STAT_NEWER) { g_stat_page += act == STAT_OLDER ? 1 : -1; g_stat_sel = 0; }
+    if (act == STAT_PLOT) { *stat_plot() = arg; ui_save(); }
+    if (act == STAT_OLDER || act == STAT_NEWER)
+    {
+        int back = act == STAT_OLDER ? 1 : -1;
+        if (stat_sliced()) { g_stat_cycle -= back; slice_set(); }
+        else g_stat_page += back;
+        g_stat_sel = 0;
+    }
     if (act == STAT_PERSON && arg < g_nstat) lstrcpyA(g_stat_who, strcmp(g_stat_who, g_stat[arg].name) == 0 ? "" : g_stat[arg].name);
     if (act == STAT_CLEAR) { g_stat_who[0] = 0; g_stat_sel = 0; }
-    if (act == STAT_WEEK)
-    {
-        int from = arg < 6 ? 0 : arg - 6;
-        if (g_stat_sel && g_stat_from == from && g_stat_to == arg) g_stat_sel = 0;
-        else stat_select(from, arg);
-    }
     g_stat_tip = -1;
     stats_draw();
 }

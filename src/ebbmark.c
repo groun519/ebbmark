@@ -101,8 +101,13 @@ static char g_buf[32768];
 #define DAYS_KEEP 90
 #define DAYS_CAP 160
 #define HOURS_KEEP 48
+#define HOURS_SHARE 336
+#define HOURS_LONG (DAYS_KEEP * 24)
+#define CYCLES_FILE L"cycles.tsv"
+#define CYCLES_CAP 128
 #define STATS_FILE L"stats.tsv"
 typedef struct { int day; double was, now, pct; } Day;
+typedef struct { i64 start; int win; double used, units, pct, head; } Spent;
 
 static void wpath(wchar_t *out, const wchar_t *dir, const wchar_t *name)
 {
@@ -2039,7 +2044,7 @@ static int day_kept(int day)
     return today_serial() - day_serial(day) < DAYS_KEEP;
 }
 
-static void days_add(Str *p)
+static void days_add(Str *p, int recount)
 {
     static Day days[DAYS_CAP];
     wchar_t path[PATH_CAP];
@@ -2076,6 +2081,7 @@ static void days_add(Str *p)
     {
         Day *d = &days[i];
         double units = d->now > d->was ? d->now : d->was;
+        if (recount && d->now > 0 && d->now >= d->was * 0.99 && d->pct > d->now * usage_rate() * 1.15) d->pct = -1;
         double pct = d->pct < 0 ? units * usage_rate() : d->pct + (units - d->was) * usage_rate();
         s_fmt(&s, "%d\t%.2f\t%.4f\n", d->day, units, pct);
         s_fmt(p, "%s[%d,%.0f,%.2f]", i ? "," : "", d->day, units, pct);
@@ -2085,18 +2091,109 @@ static void days_add(Str *p)
     s_free(&s);
 }
 
-static void hours_add(Str *p, i64 now)
+static void hours_row(Str *p, const char *key, i64 from, int n)
 {
-    double v[HOURS_KEEP] = {0};
-    i64 from = now / HOUR_MS - HOURS_KEEP + 1;
+    double v[HOURS_SHARE] = {0};
     for (int i = 0; i < g_nrecs; i++)
     {
         i64 k = (i64)g_recs[i].sec * 1000 / HOUR_MS - from;
-        if (k >= 0 && k < HOURS_KEEP && rec_team(&g_recs[i])) v[k] += g_recs[i].units * usage_rate();
+        if (k >= 0 && k < n && rec_team(&g_recs[i])) v[k] += g_recs[i].units * usage_rate();
     }
-    s_fmt(p, ",\"hours\":[%I64d", from);
-    for (int i = 0; i < HOURS_KEEP; i++) s_fmt(p, v[i] >= 0.005 ? ",%.2f" : ",0", v[i]);
+    s_fmt(p, ",\"%s\":[%I64d", key, from);
+    for (int i = 0; i < n; i++) s_fmt(p, v[i] >= 0.005 ? ",%.2f" : ",0", v[i]);
     s_cat(p, "]");
+}
+
+static void hours_add(Str *p, i64 now)
+{
+    i64 end = now / HOUR_MS + 1;
+    hours_row(p, "hours", end - HOURS_KEEP, HOURS_KEEP);
+    hours_row(p, "past", end - HOURS_SHARE, HOURS_SHARE - HOURS_KEEP);
+}
+
+static int by_start(const void *a, const void *b)
+{
+    i64 x = ((const Spent *)a)->start, y = ((const Spent *)b)->start;
+    return x < y ? -1 : x > y;
+}
+
+static double units_in(i64 a, i64 b)
+{
+    double v = 0;
+    for (int i = 0; i < g_nrecs; i++)
+        if ((i64)g_recs[i].sec >= a && (i64)g_recs[i].sec < b && rec_team(&g_recs[i])) v += g_recs[i].units;
+    return v;
+}
+
+static int spent_load(Spent *c, i64 oldest)
+{
+    Str s = {0};
+    int n = 0;
+    wchar_t path[PATH_CAP];
+    wpath(path, g_store, CYCLES_FILE);
+    if (!read_file(path, &s) || !s.n)
+    {
+        s_free(&s);
+        return has_data(path) ? -1 : 0;
+    }
+    for (char *line = s.p; line && *line && n < CYCLES_CAP;)
+    {
+        char *nl = strchr(line, '\n'), *f[8];
+        if (nl) *nl = 0;
+        if (split(line, f, 8) >= 6 && _atoi64(f[0]) > oldest && atoi(f[1]) > 0)
+        {
+            Spent t = {_atoi64(f[0]), atoi(f[1]), strtod(f[2], NULL), strtod(f[3], NULL), strtod(f[4], NULL), strtod(f[5], NULL)};
+            c[n++] = t;
+        }
+        line = nl ? nl + 1 : NULL;
+    }
+    s_free(&s);
+    return n;
+}
+
+static void cycles_add(Str *p, i64 cs, double pct, i64 now)
+{
+    static Spent c[CYCLES_CAP + 32];
+    i64 oldest = now / 1000 - (i64)(DAYS_KEEP + 7) * 86400;
+    int n = spent_load(c, oldest), held = n < 0;
+    if (held) n = 0;
+    for (int i = 0; i < g_ncyc; i++)
+    {
+        const Cyc *g = &g_cyc[i];
+        i64 start = (i64)g->reset - (i64)(g->win * 60);
+        int k = 0;
+        if (!g->team || g->win <= 0 || start <= oldest || start > now / 1000) continue;
+        while (k < n && llabs(c[k].start - start) > RESET_TOL) k++;
+        if (k == n)
+        {
+            memset(&c[n], 0, sizeof c[n]);
+            c[n].start = start;
+            c[n++].win = (int)g->win;
+        }
+        if (g->used > c[k].used) c[k].used = g->used;
+    }
+    qsort(c, n, sizeof(Spent), by_start);
+    for (int i = 0; i < n; i++)
+    {
+        i64 end = c[i].start + (i64)c[i].win * 60, hour = (c[i].start / 3600 + 1) * 3600;
+        if (i + 1 < n && c[i + 1].start < end) end = c[i + 1].start;
+        double units = units_in(c[i].start, end);
+        int live = llabs(c[i].start - cs / 1000) <= RESET_TOL;
+        if (units > 0 && units >= c[i].units) c[i].head = units_in(c[i].start, hour < end ? hour : end) * usage_rate();
+        if (live) c[i].pct = pct;
+        else if (units > c[i].units + 0.5) c[i].pct += (units - c[i].units) * usage_rate();
+        if (live || units > c[i].units) c[i].units = units;
+    }
+    Str s = {0};
+    s_cat(p, ",\"cycles\":[");
+    for (int i = n > CYCLES_CAP ? n - CYCLES_CAP : 0, first = 1; i < n; i++, first = 0)
+    {
+        s_fmt(&s, "%I64d\t%d\t%g\t%.2f\t%.4f\t%.4f\n", c[i].start, c[i].win, c[i].used, c[i].units, c[i].pct, c[i].head);
+        s_fmt(p, "%s[%I64d,%d,%g,%.2f,%.2f]", first ? "" : ",", c[i].start, c[i].win, c[i].used, c[i].pct, c[i].head);
+    }
+    s_cat(p, "]");
+    if (!held && n) write_in(g_store, CYCLES_FILE, s.p, s.n);
+    s_free(&s);
 }
 
 static void json_content(Str *body, const char *content)
@@ -2933,8 +3030,11 @@ static int push_main(const char *cmd)
     if (g_alloc >= 0) s_fmt(&payload, ",\"alloc\":%.2f", g_alloc);
     if (solo())
     {
-        days_add(&payload);
+        wchar_t cycles[PATH_CAP];
+        wpath(cycles, g_store, CYCLES_FILE);
+        days_add(&payload, !has_data(cycles));
         hours_add(&payload, now);
+        cycles_add(&payload, cs, pct, now);
     }
     tints_load();
     tints_add(&payload);
