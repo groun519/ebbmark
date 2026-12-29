@@ -298,6 +298,7 @@ static void settings_open(HINSTANCE inst, int tab)
     char t[32] = "";
     POINT at;
     if (g_set) { settings_tab(tab); SetForegroundWindow(g_set); return; }
+    if (g_placed) g_at_mini = 1;
     load_config();
     find_room();
     int w = (int)(FULL_W * g_scale + 0.5f), h = (int)(SET_H * g_scale + 0.5f);

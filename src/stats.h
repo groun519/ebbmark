@@ -1333,6 +1333,7 @@ static void stats_open(void)
     RECT wa, r;
     int w, h;
     if (g_stats) { ShowWindow(g_stats, SW_SHOWNA); SetForegroundWindow(g_stats); return; }
+    if (g_placed) g_at_mini = 1;
     if (g_placed && g_at_mini) area_at(g_right - 1, g_bottom - 1, &wa);
     else SystemParametersInfoW(SPI_GETWORKAREA, 0, &wa, 0);
     float room = (wa.right - wa.left - 2 * gap_px()) / g_scale;

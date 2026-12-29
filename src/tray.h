@@ -1147,7 +1147,7 @@ static LRESULT CALLBACK tray_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
     if (msg == created && w == g_tray) { update_icon(NIM_ADD); return 0; }
     if (msg == WM_TRAY)
     {
-        if (!g_open && !g_set) g_at_mini = 0;
+        if (!g_open && !g_set && !g_stats) g_at_mini = 0;
         if (lp == WM_LBUTTONUP && GetTickCount() - g_hidden_at > 300) { if (g_set) { settings_close(); show_windows(); } else { load_config(); set_open(!g_open); tick(); } }
         else if (lp == WM_RBUTTONUP) show_menu();
         return 0;
