@@ -68,7 +68,7 @@ Plus처럼 5시간 한도가 따로 있는 요금제는 주간 막대 아래에 
 
 <details><summary>"기타"</summary>
 
-ChatGPT 대화나 Ebbmark가 없는 PC처럼, 어느 PC에서 썼는지 알 수 없는 사용량. **집계 대기**는 chatgpt.com이 아직 나누지 않은 최근 사용량.
+ChatGPT 대화나 Ebbmark가 없는 PC처럼, 어느 PC에서 썼는지 알 수 없는 사용량. **집계 대기**는 chatgpt.com이 아직 나누지 않은 최근 사용량. 통계의 **기록 없음**은 누가 무엇에 썼는지 기록이 남지 않은 사용량.
 </details>
 
 <details><summary>업데이트</summary>

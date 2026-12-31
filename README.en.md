@@ -68,7 +68,7 @@ An estimate, worked out from this PC's Codex logs until chatgpt.com reports the 
 
 <details><summary>What is "Other"?</summary>
 
-Usage that cannot be matched to a PC, such as ChatGPT chats or PCs without Ebbmark. **Not sorted yet** is recent usage chatgpt.com has not broken down so far.
+Usage that cannot be matched to a PC, such as ChatGPT chats or PCs without Ebbmark. **Not sorted yet** is recent usage chatgpt.com has not broken down so far. **No record** in statistics is usage with nothing saved about who or what used it.
 </details>
 
 <details><summary>How do I update?</summary>
