@@ -1094,6 +1094,24 @@ static void redraw_if_changed(void)
     redraw();
 }
 
+static int buried(HWND win)
+{
+    RECT mine, r, both;
+    if (!win || !IsWindowVisible(win) || !GetWindowRect(win, &mine)) return 0;
+    int left = 1000;
+    for (HWND w = GetWindow(win, GW_HWNDPREV); w && left; w = GetWindow(w, GW_HWNDPREV), left--)
+        if (IsWindowVisible(w) && !(GetWindowLongW(w, GWL_EXSTYLE) & WS_EX_TOPMOST) && GetWindowRect(w, &r) && IntersectRect(&both, &mine, &r)) return 1;
+    return 0;
+}
+
+static void keep_on_top(void)
+{
+    HWND wins[] = {g_set, g_mini, g_tab};
+    if (g_moving) return;
+    for (int i = 0; i < 3; i++)
+        if (buried(wins[i])) SetWindowPos(wins[i], HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+}
+
 static void tick(void)
 {
     if (WaitForSingleObject(g_quit, 0) == WAIT_OBJECT_0)
@@ -1102,6 +1120,7 @@ static void tick(void)
         PostQuitMessage(0);
         return;
     }
+    keep_on_top();
     DWORD now = GetTickCount(), gap = g_open || g_stats || mini_shown() ? 60000 : 120000;
     if (g_child && WaitForSingleObject(g_child, 0) == WAIT_OBJECT_0) { CloseHandle(g_child); g_child = NULL; }
     check_installer();
