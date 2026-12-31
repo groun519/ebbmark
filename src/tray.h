@@ -7,11 +7,11 @@
 #define HOVER_TIMER 4
 #define FOLD_TIMER 5
 #define NOTE_TIMER 8
+#define SPIN_TIMER 9
 #define NOTE_LEAVE_MS 300
 #define SEEN_MS 1500
 
 static int g_open, g_welcome;
-static float g_scale = 1;
 static HWND g_tray, g_full, g_mini, g_ghost, g_note, g_slide_win;
 static HICON g_icon;
 static HANDLE g_child, g_installer, g_quit;
@@ -294,8 +294,26 @@ static int mini_shown(void) { return !g_open && (g_set || (g_folded ? !g_fold_bi
 static void redraw(void)
 {
     if (g_moving) return;
+    if (g_open && g_wait_view && !g_spin_at)
+    {
+        g_spin_at = GetTickCount() | 1;
+        g_spin_end = SPIN_MS;
+        SetTimer(g_tray, SPIN_TIMER, 30, NULL);
+    }
     if (g_open) present(g_full, paint_full);
     else if (mini_shown()) present(g_mini, paint_mini);
+}
+
+static void spin_step(void)
+{
+    DWORD t = GetTickCount() - g_spin_at;
+    if (g_wait_view) g_spin_end = (t / SPIN_MS + 1) * SPIN_MS;
+    if (!g_open || t >= g_spin_end)
+    {
+        KillTimer(g_tray, SPIN_TIMER);
+        g_spin_at = 0;
+    }
+    redraw();
 }
 
 static void set_pace(void)
@@ -1174,6 +1192,7 @@ static LRESULT CALLBACK tray_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
     if (msg == WM_TIMER && w == g_tray && wp == HOVER_TIMER) { hover_step(); return 0; }
     if (msg == WM_TIMER && w == g_tray && wp == FOLD_TIMER) { fold_step(); return 0; }
     if (msg == WM_TIMER && w == g_tray && wp == NOTE_TIMER) { notes_step(); return 0; }
+    if (msg == WM_TIMER && w == g_tray && wp == SPIN_TIMER) { spin_step(); return 0; }
     if (msg == WM_TIMER && (w == g_mini || w == g_full || (is_page(w) && wp == SLIDE_TIMER))) { slide_step(); return 0; }
     if (msg == WM_TIMER && g_set && w == g_set)
     {
@@ -1301,6 +1320,7 @@ static int make_tools(void)
     if (!gdip_start()) return 0;
     if (p_GdipCreateFontFamilyFromName(L"Malgun Gothic", NULL, &fam) && p_GdipCreateFontFamilyFromName(L"Segoe UI", NULL, &fam)) return 0;
     if (p_GdipCreateFontFamilyFromName(L"Segoe MDL2 Assets", NULL, &icons)) icons = fam;
+    g_icons = icons;
     p_GdipCreateFont(fam, 32, 1, 2, &f_big);
     p_GdipCreateFont(fam, 14, 1, 2, &f_name);
     p_GdipCreateFont(fam, 12, 0, 2, &f_text);

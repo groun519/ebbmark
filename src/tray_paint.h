@@ -1,6 +1,5 @@
-#define ICON_REFRESH "\xEE\x9C\xAC"
 #define ICON_PIN "\xEE\x9C\x98"
-#define ICON_UNPIN "\xEE\x9D\xBA"
+#define ICON_PIN_FILL "\xEE\xA1\x81"
 #define ICON_CLOSE "\xEE\xA2\xBB"
 #define ICON_GEAR "\xEE\x9C\x93"
 #define ICON_DOWN "\xEE\x9C\x8D"
@@ -22,6 +21,9 @@
 #define WHO_ALL -1
 #define WHO_SHOWN -2
 #define MAX_HITS 64
+#define SPIN_MS 1000
+#define REFRESH_X 11.8f
+#define REFRESH_Y 8.5f
 
 enum { ACT_NONE, ACT_REFRESH, ACT_PIN, ACT_SAVE, ACT_BACK, ACT_CHIP, ACT_SHOW, ACT_WHO, ACT_FREE, ACT_SHAPE, ACT_LANG, ACT_SETTINGS, ACT_NOTES, ACT_INSTALL, ACT_PERSON, ACT_OTHER, ACT_OPEN, ACT_EXIT, ACT_ADD_ACCOUNT, ACT_GOOGLE, ACT_GOOGLE_LOGIN, ACT_GOOGLE_LOGOUT, ACT_LOGIN, ACT_TAB, ACT_ADD, ACT_DROP, ACT_CODE_COPY, ACT_ASK_GO, ACT_KICK, ACT_LEAVE, ACT_GIVE, ACT_KEEP, ACT_INVITE, ACT_INVITE_MORE, ACT_INVITE_END, ACT_JOIN_MORE, ACT_JOIN_END, ACT_YES, ACT_NO, ACT_BAR, ACT_NEWS, ACT_NEWS_ON, ACT_PACE, ACT_STATS, ACT_BURST, ACT_TINT, ACT_TINT_SET, ACT_TINT_MORE, ACT_TINT_FIELD, ACT_TINT_USED };
 enum { SHOW_TOTAL = 1, SHOW_RESET = 2, SHOW_BAR = 4, SHOW_ME = 8, SHOW_OTHERS = 16, SHOW_RUNOUT = 32, SHOW_MINE = 64, HIDE_BURST = 128, BURST_ONE = 256 };
@@ -46,14 +48,14 @@ static Hit g_hits[MAX_HITS];
 static int g_vertical;
 static int g_nhits, g_signed_out, g_pinned, g_other_open, g_upd, g_notes_open;
 static int g_show = SHOW_TOTAL | SHOW_RESET | SHOW_BAR | SHOW_ME;
-static float g_paint_w;
+static float g_paint_w, g_scale = 1;
 static u64 g_expanded[16];
-static DWORD g_wait_view;
+static DWORD g_wait_view, g_spin_at, g_spin_end;
 static char g_upd_error[200], g_seen[16];
 static HANDLE g_adder;
 static const char *g_add_error;
 static int g_have_codex;
-static void *f_big, *f_name, *f_bold, *f_text, *f_small, *f_icon, *f_chev, *f_num, *f_num3, *g_dash, *g_line_pen, *g_curve_pen;
+static void *f_big, *f_name, *f_bold, *f_text, *f_small, *f_icon, *g_icons, *f_chev, *f_num, *f_num3, *g_dash, *g_line_pen, *g_curve_pen;
 
 #include "news.h"
 
@@ -284,7 +286,7 @@ static void paint_google(float x, float y, float d)
 static int google_button(float x, float y)
 {
     if (g_fixed || !g_account[0] || !google_ready()) return 0;
-    paint_google(x + 5, y + 2, 14);
+    paint_google(x + 5, y + 1.5f, 14);
     add_hit(x, y - 3, 24, 25, ACT_GOOGLE, 0);
     return 1;
 }
@@ -297,7 +299,7 @@ static float paint_update(float y)
     else if (g_upd == UPD_FAILED) lstrcpyA(t, TR("다시 시도", "Try again"));
     else lstrcpyA(t, TR("업데이트", "Update"));
     float w = text_width(t, f_small) + 18;
-    fill_round(14, y - 1, w, 21, 5, busy ? C_ALLOC : C_GREEN);
+    fill_round(14, y - 2, w, 21, 5, busy ? C_ALLOC : C_GREEN);
     draw_text(t, f_small, C_TEXT1, 10, y + 1, w + 8, 17, 1);
     if (!busy) add_hit(14, y - 3, w, 25, ACT_INSTALL, 0);
     draw_text(ICON_INFO, f_icon, C_TEXT2, 16 + w, y + 2, 24, 20, 1);
@@ -310,13 +312,31 @@ static float paint_updated(float y)
     char t[64];
     sprintf(t, TR("%s로 업데이트됨", "Updated to %s"), VERSION);
     float w = text_width(t, f_text);
-    draw_text(t, f_text, C_NEW, 14, y + 1, w + 8, 18, 0);
+    draw_text(t, f_text, C_NEW, 14, y, w + 8, 18, 0);
     draw_text(ICON_INFO, f_icon, C_TEXT2, 14 + w, y + 2, 24, 20, 1);
     add_hit(14, y - 3, w + 24, 25, ACT_NOTES, NOTE_FRESH);
     return 38 + w;
 }
 
 static int stats_ready(void) { return !g_fixed && g_account[0]; }
+
+static void paint_refresh(float x, float y)
+{
+    int busy = g_wait_view || g_spin_at;
+    float cx = x + 12 - 0.5f / g_scale, cy = y + REFRESH_Y - 0.5f / g_scale;
+    RectF_ box = {-REFRESH_X, 2 - REFRESH_Y, 24, 20};
+    float angle = g_spin_at ? (GetTickCount() - g_spin_at) % SPIN_MS * 360.0f / SPIN_MS : 0;
+    p_GdipTranslateWorldTransform(g_gfx, cx, cy, 0);
+    p_GdipRotateWorldTransform(g_gfx, angle, 0);
+    p_GdipResetPath(g_path);
+    p_GdipSetStringFormatAlign(g_fmt, 1);
+    p_GdipAddPathString(g_path, L"\xE72C", 1, g_icons, 0, 13, &box, g_fmt);
+    p_GdipSetSolidFillColor(g_brush, busy ? C_ALLOC : C_TEXT2);
+    p_GdipFillPath(g_gfx, g_brush, g_path);
+    p_GdipRotateWorldTransform(g_gfx, -angle, 0);
+    p_GdipTranslateWorldTransform(g_gfx, -cx, -cy, 0);
+    if (!busy) add_hit(x, y - 3, 24, 25, ACT_REFRESH, 0);
+}
 
 static float paint_header(float y)
 {
@@ -327,7 +347,7 @@ static float paint_header(float y)
     else
     {
         const char *title = TR("남은 사용량", "Remaining");
-        draw_text(title, f_text, C_TEXT2, 14, y + 1, 100, 18, 0);
+        draw_text(title, f_text, C_TEXT2, 14, y, 100, 18, 0);
         left += text_width(title, f_text);
     }
     x -= 24;
@@ -341,15 +361,14 @@ static float paint_header(float y)
         add_hit(x, y - 3, 24, 25, ACT_STATS, 0);
     }
     x -= 26;
-    draw_text(g_pinned ? ICON_UNPIN : ICON_PIN, f_icon, g_pinned ? C_TEXT1 : C_TEXT2, x, y + 2, 24, 20, 1);
+    if (g_pinned) draw_text(ICON_PIN_FILL, f_icon, 0xFFFFFFFF, x, y + 2, 24, 20, 1);
+    draw_text(ICON_PIN, f_icon, g_pinned ? 0xFFFFFFFF : C_TEXT2, x, y + 2, 24, 20, 1);
     add_hit(x, y - 3, 24, 25, ACT_PIN, 0);
     x -= 26;
-    draw_text(ICON_REFRESH, f_icon, g_wait_view ? C_ALLOC : C_TEXT2, x, y + 2, 24, 20, 1);
-    add_hit(x, y - 3, 24, 25, ACT_REFRESH, 0);
+    paint_refresh(x, y);
     i64 age = (now_ms() - g_view.at) / 60000;
-    int lost = g_signed_out && g_account[0] && !g_wait_view;
-    if (g_wait_view) lstrcpyA(t, TR("갱신 중", "Updating"));
-    else if (lost)
+    int lost = g_signed_out && g_account[0];
+    if (lost)
     {
         lstrcpyA(t, g_adder ? TR("로그인 중", "Signing in") : TR("로그인 필요", "Sign in needed"));
         lstrcpyA(brief, TR("로그인", "Sign in"));
@@ -367,7 +386,7 @@ static float paint_header(float y)
         sprintf(brief, age < 60 ? TR("%d분 전", "%dm ago") : TR("%d시간 전", "%dh ago"), n);
     }
     if (brief[0] && left + text_width(t, f_small) > x + 2) lstrcpyA(t, brief);
-    draw_text(t, f_small, lost ? C_WARN : C_TEXT3, x - 100, y + 2, 102, 17, 2);
+    draw_text(t, f_small, lost ? C_WARN : C_TEXT3, x - 100, y + 1, 102, 17, 2);
     if (lost) add_hit(x - 90, y - 3, 90, 25, ACT_LOGIN, 0);
     if (g_upd == UPD_FAILED && has_update()) { draw_text(g_upd_error, f_small, C_WARN, 14, y + 24, FULL_W - 28, 17, 0); y += 20; }
     return y + 24;

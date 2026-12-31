@@ -2436,6 +2436,7 @@ typedef struct { UINT32 version; void *callback; BOOL noThread, noCodecs; } Gdip
     X(GdipSetSolidFillColor, (void *, DWORD)) \
     X(GdipCreatePath, (INT, void **)) \
     X(GdipResetPath, (void *)) \
+    X(GdipAddPathString, (void *, const WCHAR *, INT, const void *, INT, float, const RectF_ *, const void *)) \
     X(GdipAddPathArc, (void *, float, float, float, float, float, float)) \
     X(GdipAddPathBezier, (void *, float, float, float, float, float, float, float, float)) \
     X(GdipAddPathLine, (void *, float, float, float, float)) \
