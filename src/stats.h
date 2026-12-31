@@ -128,7 +128,7 @@ static const char *stat_name(const Stat *p)
     return !p->rest ? p->name : TR("기타", "Other");
 }
 
-static const DWORD REST_COLOR[] = {C_CHAT, 0xFF949AA3, C_BGJOB, C_UNK, C_MUTED, C_WAIT};
+static const DWORD REST_COLOR[] = {C_CHAT, C_DIVE, C_BGJOB, C_UNK, C_MUTED, C_WAIT};
 
 static const char *rest_name(int k)
 {

@@ -1693,6 +1693,7 @@ static i64 g_srv_cycle, g_fetched, g_plan_at, g_plan_end, g_plan_start;
 #define K_MAX 1.0
 #define K_PRO (1.0 / 300.0)
 #define PLUS_SHARE 5
+#define SETTLE_MS (12 * 3600000LL)
 static double g_k, g_chat, g_bg, g_dive, g_sorted;
 static int g_ask_server;
 
@@ -2059,10 +2060,23 @@ static double credits_between(int t, i64 a, i64 b)
 
 static double usage_rate(void) { return g_k > K_MIN && g_k < K_MAX ? g_k : K_PRO; }
 
+static void learn_rate(double val, double all, double old, double done_val, double done_all)
+{
+    double k = usage_rate();
+    if (done_all >= 1000 || done_val >= 2) k = done_val / done_all;
+    else if (all >= 1000 || val >= 2)
+    {
+        if (k < val / all) k = val / all;
+        if (old >= 1000 && k > val / old) k = val / old;
+    }
+    else return;
+    if (k > K_MIN && k < K_MAX) g_k = k;
+}
+
 static void my_usage(i64 cs, i64 now, double *pct, double *est, i64 *asof)
 {
     i64 win = window_ms();
-    double num = 0, den = 0;
+    double sum_val = 0, sum_all = 0, sum_old = 0, done_val = 0, done_all = 0;
     *pct = *est = 0;
     *asof = 0;
     for (int pass = 0; pass < 2; pass++)
@@ -2079,12 +2093,23 @@ static void my_usage(i64 cs, i64 now, double *pct, double *est, i64 *asof)
             }
             i64 at = sn->at, from = at - win;
             double all = credits_between(t, from, at), mine = credits_between(t, from > cs ? from : cs, at), srv = 0, e = 0;
+            double fresh = credits_between(t, at - SETTLE_MS, at);
             if (!pass)
             {
-                if (all > 0) { num += sn->val; den += all; }
+                if (all > 0) { sum_val += sn->val; sum_all += all; sum_old += all - fresh; }
+                if (all > 0 && fresh <= 0) { done_val += sn->val; done_all += all; }
                 continue;
             }
-            if (all > 0) srv = sn->val * mine / all;
+            if (all > 0)
+            {
+                double late = k * all - sn->val, most = k * fresh;
+                if (late > most) late = most;
+                if (late < 0) late = 0;
+                double share = (sn->val + late) * mine / all;
+                if (fresh > 0) e = late * credits_between(t, at - SETTLE_MS > cs ? at - SETTLE_MS : cs, at) / fresh;
+                if (e > share) e = share;
+                srv = share - e;
+            }
             else if (g_threads[t].created >= cs) srv = sn->val;
             else e = k * mine;
             e += k * credits_between(t, at > cs ? at : cs, now);
@@ -2092,7 +2117,7 @@ static void my_usage(i64 cs, i64 now, double *pct, double *est, i64 *asof)
             *est += e;
             if (at > *asof) *asof = at;
         }
-        if (!pass && (den >= 1000 || num >= 2) && num / den > K_MIN && num / den < K_MAX) g_k = num / den;
+        if (!pass) learn_rate(sum_val, sum_all, sum_old, done_val, done_all);
     }
 }
 
@@ -2458,6 +2483,7 @@ static const DWORD PALETTE[PALETTE_N] = {0xFF4B93F5, 0xFFF5923E, 0xFF58C46C, 0xF
 #define C_BGJOB 0xFF7D838D
 #define C_UNK 0xFF5C616B
 #define C_WAIT 0xFF8F959E
+#define C_DIVE 0xFF949AA3
 
 static void *g_gfx, *g_brush, *g_path, *g_fmt;
 
@@ -2547,20 +2573,22 @@ static float text_width(const char *s, void *font)
 
 static int g_joined;
 
-static void stack_bar(const Person *pp, int np, double chat, double bg, double unk, double wait, float x, float by, float tw, float bh, float r)
+static void stack_bar(const Person *pp, int np, double chat, double dive, double bg, double unk, double wait, float x, float by, float tw, float bh, float r)
 {
     round_path2(x, by, tw, bh, r, g_joined ? JOIN_R : r);
     p_GdipSetSolidFillColor(g_brush, C_TRACK);
     p_GdipFillPath(g_gfx, g_brush, g_path);
     p_GdipSetClipPath(g_gfx, g_path, 0);
-    for (int i = 0; i < np + 4; i++)
+    const double rest[] = {chat, chat >= 0 ? dive : 0, chat >= 0 ? bg - dive : 0, unk - wait, wait};
+    static const DWORD shade[] = {C_CHAT, C_DIVE, C_BGJOB, C_UNK, C_WAIT};
+    for (int i = 0; i < np + 5; i++)
     {
-        double v = i < np ? pp[i].used : i == np ? chat : i == np + 1 ? (chat >= 0 ? bg : 0) : i == np + 2 ? unk - wait : wait;
-        DWORD c = i < np ? pp[i].color : i == np ? C_CHAT : i == np + 1 ? C_BGJOB : i == np + 2 ? C_UNK : C_WAIT;
+        double v = i < np ? pp[i].used : rest[i - np];
+        DWORD c = i < np ? pp[i].color : shade[i - np];
         if (i >= np && v < 0.5) continue;
         float w = tw * clamp01(v / 100.0);
         if (w < 0.5f) continue;
-        float fw = w > 4 ? w - 2 : w, ew = i < np ? tw * clamp01(pp[i].est / 100.0) : i == np + 3 ? fw : 0;
+        float fw = w > 4 ? w - 2 : w, ew = i < np ? tw * clamp01(pp[i].est / 100.0) : i == np + 4 ? fw : 0;
         if (ew > fw) ew = fw;
         fill_rect(x, by, fw - ew, bh, c);
         if (ew > 0)
@@ -2668,7 +2696,7 @@ static int draw_png(Person *pp, int np, double weekly, double elapsed, double ch
     p_GdipCreatePen1(C_TEXT1, 2.6f, 0, &g_hatch_pen);
 
     char t[64];
-    stack_bar(pp, np, chat, bg, unk, 0, pad, by, tw, bh, 9);
+    stack_bar(pp, np, chat, 0, bg, unk, 0, pad, by, tw, bh, 9);
 
     float px = pad + tw * clamp01(elapsed);
     p_GdipCreatePen1(C_TEXT1, 2.0f, 0, &pen);

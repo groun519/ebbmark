@@ -252,6 +252,13 @@ static void sub_row(float y, const char *label, double v)
     draw_text(t, f_text, C_TEXT2, FULL_W - 86, y, 72, 18, 2);
 }
 
+static void rest_row(float y, const char *label, double v, DWORD c)
+{
+    if (c == C_WAIT) hatch(20, y + 5, 9, 9, c);
+    else fill_round(20, y + 5, 9, 9, 2, c);
+    sub_row(y, label, v);
+}
+
 static int google_on(void) { return g_google.refresh[0] && !g_google.dead; }
 
 static void ring_part(float x, float y, float d, float from, float sweep, DWORD c)
@@ -462,11 +469,11 @@ static void paint_row(const Row *r, float y)
     {
     case ROW_PERSON: paint_person(r->person, y); break;
     case ROW_OTHER: paint_other(y); break;
-    case ROW_CHAT: sub_row(y, TR("ChatGPT 대화", "ChatGPT chats"), g_view.chat); break;
-    case ROW_BACKGROUND: sub_row(y, TR("백그라운드", "Background"), g_view.bg - g_view.dive); break;
-    case ROW_DIVE: sub_row(y, TR("스카이다이브", "Skydive"), g_view.dive); break;
-    case ROW_PENDING: sub_row(y, TR("집계 대기", "Not sorted yet"), view_pending()); break;
-    case ROW_UNKNOWN: sub_row(y, TR("미분류", "Unassigned"), view_unknown() - view_pending()); break;
+    case ROW_CHAT: rest_row(y, TR("ChatGPT 대화", "ChatGPT chats"), g_view.chat, C_CHAT); break;
+    case ROW_BACKGROUND: rest_row(y, TR("백그라운드", "Background"), g_view.bg - g_view.dive, C_BGJOB); break;
+    case ROW_DIVE: rest_row(y, TR("스카이다이브", "Skydive"), g_view.dive, C_DIVE); break;
+    case ROW_PENDING: rest_row(y, TR("집계 대기", "Not sorted yet"), view_pending(), C_WAIT); break;
+    case ROW_UNKNOWN: rest_row(y, TR("미분류", "Unassigned"), view_unknown() - view_pending(), C_UNK); break;
     case ROW_DEVICE:
         sprintf(t, "%s%s", p->dev[r->device].label, _stricmp(p->name, g_name) == 0 && strcmp(p->dev[r->device].label, g_device) == 0 ? TR(" · 이 PC", " · this PC") : "");
         sub_row(y, t, p->dev[r->device].used);
@@ -660,7 +667,7 @@ static float paint_full(float H)
     y += 8;
     double unk = view_unknown();
     g_joined = burst_known();
-    stack_bar(g_view.pp, g_view.np, g_view.chat, g_view.bg, unk, view_pending(), L, y, W, 26, 6);
+    stack_bar(g_view.pp, g_view.np, g_view.chat, g_view.dive, g_view.bg, unk, view_pending(), L, y, W, 26, 6);
     g_joined = 0;
     time_mark(L, W, y, 26, 4);
     add_hit(L, y - 4, W, burst_known() ? 32 : 34, ACT_PACE, NOTE_PACE);
@@ -671,17 +678,7 @@ static float paint_full(float H)
         add_hit(L, y + 28, W, 32, ACT_PACE, NOTE_BURST);
         y += 30;
     }
-    y += 32;
-    int any_est = 0, waits = view_pending() >= 0.5;
-    for (int i = 0; i < g_view.np; i++) any_est |= g_view.pp[i].est >= 0.05;
-    if (any_est || waits)
-    {
-        const char *note = !waits ? TR("추정", "est.") : any_est ? TR("추정 · 집계 대기", "est. · not sorted yet") : TR("집계 대기", "Not sorted yet");
-        float nw = text_width(note, f_small);
-        hatch(R - nw - 14, y + 4, 9, 9, C_TEXT3);
-        draw_text(note, f_small, C_TEXT3, R - nw - 6, y, nw + 8, 16, 2);
-    }
-    y += any_est || waits ? 24 : 6;
+    y += 38;
     float below = 8;
     y = paint_list(y, g_room - y - below);
     return y + 8;
@@ -740,13 +737,13 @@ static int mini_empty(void)
 
 static void total_bar(float x, float y, float w, float h)
 {
-    if (!(g_show & SHOW_MINE)) { stack_bar(g_view.pp, g_view.np, g_view.chat, g_view.bg, view_unknown(), view_pending(), x, y, w, h, 4); return; }
+    if (!(g_show & SHOW_MINE)) { stack_bar(g_view.pp, g_view.np, g_view.chat, g_view.dive, g_view.bg, view_unknown(), view_pending(), x, y, w, h, 4); return; }
     const Person *me = NULL;
     double rest = other_used();
     for (int i = 0; i < g_view.np; i++)
         if (is_me(i)) me = &g_view.pp[i];
         else rest += g_view.pp[i].used;
-    stack_bar(me, me != NULL, -1, 0, rest, 0, x, y, w, h, 4);
+    stack_bar(me, me != NULL, -1, 0, 0, rest, 0, x, y, w, h, 4);
 }
 
 static int shows(int bit) { return mini_empty() ? bit == SHOW_TOTAL : (g_show & bit) != 0; }
