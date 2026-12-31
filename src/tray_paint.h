@@ -660,7 +660,7 @@ static float paint_full(float H)
     y += 8;
     double unk = view_unknown();
     g_joined = burst_known();
-    stack_bar(g_view.pp, g_view.np, g_view.chat, g_view.bg, unk, L, y, W, 26, 6);
+    stack_bar(g_view.pp, g_view.np, g_view.chat, g_view.bg, unk, view_pending(), L, y, W, 26, 6);
     g_joined = 0;
     time_mark(L, W, y, 26, 4);
     add_hit(L, y - 4, W, burst_known() ? 32 : 34, ACT_PACE, NOTE_PACE);
@@ -672,14 +672,16 @@ static float paint_full(float H)
         y += 30;
     }
     y += 32;
-    int any_est = 0;
+    int any_est = 0, waits = view_pending() >= 0.5;
     for (int i = 0; i < g_view.np; i++) any_est |= g_view.pp[i].est >= 0.05;
-    if (any_est)
+    if (any_est || waits)
     {
-        hatch(R - 38, y + 4, 9, 9, C_TEXT3);
-        draw_text(TR("추정", "est."), f_small, C_TEXT3, R - 30, y, 32, 16, 2);
+        const char *note = !waits ? TR("추정", "est.") : any_est ? TR("추정 · 집계 대기", "est. · not sorted yet") : TR("집계 대기", "Not sorted yet");
+        float nw = text_width(note, f_small);
+        hatch(R - nw - 14, y + 4, 9, 9, C_TEXT3);
+        draw_text(note, f_small, C_TEXT3, R - nw - 6, y, nw + 8, 16, 2);
     }
-    y += any_est ? 24 : 6;
+    y += any_est || waits ? 24 : 6;
     float below = 8;
     y = paint_list(y, g_room - y - below);
     return y + 8;
@@ -738,13 +740,13 @@ static int mini_empty(void)
 
 static void total_bar(float x, float y, float w, float h)
 {
-    if (!(g_show & SHOW_MINE)) { stack_bar(g_view.pp, g_view.np, g_view.chat, g_view.bg, view_unknown(), x, y, w, h, 4); return; }
+    if (!(g_show & SHOW_MINE)) { stack_bar(g_view.pp, g_view.np, g_view.chat, g_view.bg, view_unknown(), view_pending(), x, y, w, h, 4); return; }
     const Person *me = NULL;
     double rest = other_used();
     for (int i = 0; i < g_view.np; i++)
         if (is_me(i)) me = &g_view.pp[i];
         else rest += g_view.pp[i].used;
-    stack_bar(me, me != NULL, -1, 0, rest, x, y, w, h, 4);
+    stack_bar(me, me != NULL, -1, 0, rest, 0, x, y, w, h, 4);
 }
 
 static int shows(int bit) { return mini_empty() ? bit == SHOW_TOTAL : (g_show & bit) != 0; }

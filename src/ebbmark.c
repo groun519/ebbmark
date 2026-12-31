@@ -105,9 +105,13 @@ static char g_buf[32768];
 #define HOURS_LONG (DAYS_KEEP * 24)
 #define CYCLES_FILE L"cycles.tsv"
 #define CYCLES_CAP 128
+#define PLANS_FILE L"plans.tsv"
+#define PLAN_TOL 600
+#define PLANS_ONCE 64
 #define STATS_FILE L"stats.tsv"
 typedef struct { int day; double was, now, pct; } Day;
 typedef struct { i64 start; int win; double used, units, pct, head; } Spent;
+typedef struct { i64 start, end, at; double chat, dive, bg, sorted; } Plan;
 
 static void wpath(wchar_t *out, const wchar_t *dir, const wchar_t *name)
 {
@@ -1804,6 +1808,67 @@ static int arr_next(const char **p, const char **elem)
     return 1;
 }
 
+static Plan g_plans[CYCLES_CAP];
+
+static Plan *plan_near(Plan *list, int n, i64 start)
+{
+    Plan *best = NULL;
+    for (int i = 0; i < n; i++)
+        if (llabs(list[i].start - start) <= PLAN_TOL && (!best || llabs(list[i].start - start) < llabs(best->start - start))) best = &list[i];
+    return best;
+}
+
+static int plans_read(void)
+{
+    Plan *list = g_plans;
+    wchar_t path[PATH_CAP];
+    Str s = {0};
+    int n = 0;
+    wpath(path, g_store, PLANS_FILE);
+    if (!read_file(path, &s)) { s_free(&s); return has_data(path) ? -1 : 0; }
+    for (char *line = s.p; line && *line && n < CYCLES_CAP;)
+    {
+        char *f[8], *next = strchr(line, '\n');
+        if (next) *next++ = 0;
+        if (split(line, f, 8) >= 7)
+        {
+            Plan p = {_atoi64(f[0]), _atoi64(f[1]), _atoi64(f[2]), strtod(f[3], NULL), strtod(f[4], NULL), strtod(f[5], NULL), strtod(f[6], NULL)};
+            if (p.start > 0) list[n++] = p;
+        }
+        line = next;
+    }
+    s_free(&s);
+    return n;
+}
+
+static void plans_merge(const Plan *fresh, int count)
+{
+    Plan *list = g_plans;
+    int n = plans_read();
+    Str s = {0};
+    if (n < 0 || !count) return;
+    for (int i = 0; i < count; i++)
+    {
+        Plan *old = plan_near(list, n, fresh[i].start);
+        if (old) { if (fresh[i].at >= old->at) *old = fresh[i]; continue; }
+        if (n == CYCLES_CAP)
+        {
+            int first = 0;
+            for (int k = 1; k < n; k++) if (list[k].start < list[first].start) first = k;
+            if (list[first].start < fresh[i].start) list[first] = fresh[i];
+        }
+        else list[n++] = fresh[i];
+    }
+    for (int i = 0; i < n; i++) s_fmt(&s, "%I64d\t%I64d\t%I64d\t%.4f\t%.4f\t%.4f\t%.4f\n", list[i].start, list[i].end, list[i].at, list[i].chat, list[i].dive, list[i].bg, list[i].sorted);
+    write_in(g_store, PLANS_FILE, s.p, s.n);
+    s_free(&s);
+}
+
+static int on_pc(const char *source)
+{
+    return strcmp(source, "user") == 0 || strcmp(source, "subagent") == 0 || strncmp(source, "agent_", 6) == 0 || strcmp(source, "chatgpt_handoff") == 0;
+}
+
 static int plan_in_week(i64 start, i64 cs) { return start >= cs - HOUR_MS; }
 
 static void parse_plan(const char *body, i64 cs, i64 window)
@@ -1811,23 +1876,21 @@ static void parse_plan(const char *body, i64 cs, i64 window)
     const char *pe, *periods = j_get_raw(body, "periods", &pe), *it = periods, *e;
     if (!periods || *periods != '[') return;
     Str v = {0}, key = {0};
-    i64 best = 0, start = 0;
-    double chat = 0, bg = 0, dive = 0, sorted = 0;
+    i64 best = 0;
+    Plan found[PLANS_ONCE];
+    int count = 0;
+    i64 at = j_get_str(body, "data_as_of", &v) ? parse_iso(v.p) : 0, covered = j_get_str(body, "coverage_start", &v) ? parse_iso(v.p) : 0;
     while (arr_next(&it, &e))
     {
+        double chat = 0, bg = 0, dive = 0;
         if ((i64)(j_get_num(e, "window_minutes") * 60000.0) != window) continue;
         if (!j_get_str(e, "ends_at", &v)) continue;
         i64 end = parse_iso(v.p);
         if (!j_get_str(e, "starts_at", &v)) continue;
         i64 from = parse_iso(v.p);
-        if (!plan_in_week(from, cs) || end <= best) continue;
-        best = end;
-        start = from;
-        chat = bg = dive = 0;
-        sorted = j_get_num(e, "used_basis_points") / 100.0;
+        double sorted = j_get_num(e, "used_basis_points") / 100.0;
         const char *be, *bd = j_get_raw(e, "breakdowns", &be), *bi = bd, *b;
-        if (!bd || *bd != '[') continue;
-        while (arr_next(&bi, &b))
+        while (bd && *bd == '[' && arr_next(&bi, &b))
         {
             if (!j_get_str(b, "dimension", &v)) continue;
             int surface = strcmp(v.p, "surface") == 0, source = strcmp(v.p, "thread_source") == 0;
@@ -1838,21 +1901,26 @@ static void parse_plan(const char *body, i64 cs, i64 window)
                 if (!j_get_str(r, "key", &key)) continue;
                 double pct = j_get_num(r, "basis_points") / 100.0;
                 if (surface && strncmp(key.p, "work_", 5) == 0) chat += pct;
-                if (source && strcmp(key.p, "user") != 0 && strcmp(key.p, "subagent") != 0) bg += pct;
+                if (source && !on_pc(key.p) && strcmp(key.p, "unknown") != 0) bg += pct;
                 if (source && strcmp(key.p, "skydive") == 0) dive += pct;
             }
         }
-    }
-    if (best && j_get_str(body, "data_as_of", &v))
-    {
-        g_plan_at = parse_iso(v.p);
-        g_plan_end = best;
-        g_plan_start = start;
+        if (at && from >= covered && bd && count < PLANS_ONCE)
+        {
+            Plan p = {from / 1000, end / 1000, at / 1000, chat, dive, bg - dive, sorted};
+            found[count++] = p;
+        }
+        if (!at || !plan_in_week(from, cs) || end <= best) continue;
+        best = end;
+        g_plan_at = at;
+        g_plan_end = end;
+        g_plan_start = from;
         g_chat = chat;
         g_bg = bg;
         g_dive = dive;
         g_sorted = sorted;
     }
+    plans_merge(found, count);
     s_free(&v);
     s_free(&key);
 }
@@ -1928,7 +1996,7 @@ static const char *server_sync(i64 cs, i64 window, i64 now)
             }
         }
     }
-    int st = http_on(conn, "GET", "/backend-api/wham/usage/plan_limit_history?days=7", headers.p, NULL, 0, &out);
+    int st = http_on(conn, "GET", "/backend-api/wham/usage/plan_limit_history?days=30", headers.p, NULL, 0, &out);
     if (st == 200) parse_plan(out.p, cs, window);
     else if (!err) err = "plan history query failed";
     st = http_on(conn, "GET", "/backend-api/wham/usage", headers.p, NULL, 0, &out);
@@ -2389,6 +2457,7 @@ static const DWORD PALETTE[PALETTE_N] = {0xFF4B93F5, 0xFFF5923E, 0xFF58C46C, 0xF
 #define C_CHAT 0xFFA9AEB6
 #define C_BGJOB 0xFF7D838D
 #define C_UNK 0xFF5C616B
+#define C_WAIT 0xFF8F959E
 
 static void *g_gfx, *g_brush, *g_path, *g_fmt;
 
@@ -2478,20 +2547,20 @@ static float text_width(const char *s, void *font)
 
 static int g_joined;
 
-static void stack_bar(const Person *pp, int np, double chat, double bg, double unk, float x, float by, float tw, float bh, float r)
+static void stack_bar(const Person *pp, int np, double chat, double bg, double unk, double wait, float x, float by, float tw, float bh, float r)
 {
     round_path2(x, by, tw, bh, r, g_joined ? JOIN_R : r);
     p_GdipSetSolidFillColor(g_brush, C_TRACK);
     p_GdipFillPath(g_gfx, g_brush, g_path);
     p_GdipSetClipPath(g_gfx, g_path, 0);
-    for (int i = 0; i < np + 3; i++)
+    for (int i = 0; i < np + 4; i++)
     {
-        double v = i < np ? pp[i].used : i == np ? chat : i == np + 1 ? (chat >= 0 ? bg : 0) : unk;
-        DWORD c = i < np ? pp[i].color : i == np ? C_CHAT : i == np + 1 ? C_BGJOB : C_UNK;
+        double v = i < np ? pp[i].used : i == np ? chat : i == np + 1 ? (chat >= 0 ? bg : 0) : i == np + 2 ? unk - wait : wait;
+        DWORD c = i < np ? pp[i].color : i == np ? C_CHAT : i == np + 1 ? C_BGJOB : i == np + 2 ? C_UNK : C_WAIT;
         if (i >= np && v < 0.5) continue;
         float w = tw * clamp01(v / 100.0);
         if (w < 0.5f) continue;
-        float fw = w > 4 ? w - 2 : w, ew = i < np ? tw * clamp01(pp[i].est / 100.0) : 0;
+        float fw = w > 4 ? w - 2 : w, ew = i < np ? tw * clamp01(pp[i].est / 100.0) : i == np + 3 ? fw : 0;
         if (ew > fw) ew = fw;
         fill_rect(x, by, fw - ew, bh, c);
         if (ew > 0)
@@ -2599,7 +2668,7 @@ static int draw_png(Person *pp, int np, double weekly, double elapsed, double ch
     p_GdipCreatePen1(C_TEXT1, 2.6f, 0, &g_hatch_pen);
 
     char t[64];
-    stack_bar(pp, np, chat, bg, unk, pad, by, tw, bh, 9);
+    stack_bar(pp, np, chat, bg, unk, 0, pad, by, tw, bh, 9);
 
     float px = pad + tw * clamp01(elapsed);
     p_GdipCreatePen1(C_TEXT1, 2.0f, 0, &pen);
