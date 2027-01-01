@@ -2,6 +2,7 @@
 #include "notes.h"
 
 #define WM_TRAY (WM_APP + 1)
+#define WM_STAT_AWAY (WM_APP + 2)
 
 #define MENU_TIMER 3
 #define HOVER_TIMER 4
@@ -377,6 +378,7 @@ static void set_open(int open)
     notes_hide();
     if (open)
     {
+        stats_close();
         g_opened_at = GetTickCount();
         g_first = 0;
         if (!g_fixed) google_load();

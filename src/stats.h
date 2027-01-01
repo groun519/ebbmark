@@ -1663,6 +1663,10 @@ static LRESULT stats_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
         }
         else if (wp == VK_ESCAPE) { stats_close(); show_windows(); }
         return 0;
+    case WM_ACTIVATE:
+        if (LOWORD(wp) == WA_INACTIVE) PostMessageW(w, WM_STAT_AWAY, 0, 0);
+        break;
+    case WM_STAT_AWAY: if (GetActiveWindow() == w) return 0;
     case WM_CLOSE: stats_close(); show_windows(); return 0;
     case WM_SETCURSOR:
     {
