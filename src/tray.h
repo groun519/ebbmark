@@ -242,16 +242,17 @@ static void ui_load(void)
     if (read) sscanf(s.p, "tip\t%*d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d", &g_pinned, &g_placed, &g_right, &g_bottom, &g_show, &g_free, &g_spot_x, &g_spot_y, &g_shape, &g_lang);
     for (char *p = read ? strchr(s.p, '\n') : NULL; p && p[1];)
     {
-        char *line = p + 1, *f[6];
+        char *line = p + 1, *f[7];
         p = strchr(line, '\n');
         if (p) *p = 0;
-        int n = split(line, f, 6);
+        int n = split(line, f, 7);
         if (n == 3 && strcmp(f[0], "who") == 0) who_add(f[2], atoi(f[1]));
         else if (n >= 3 && strcmp(f[0], "stats") == 0)
         {
-            g_stat_span = n == 3 && atoi(f[2]) == 2 ? SPAN_CALENDAR : atoi(f[1]) & 7;
+            g_stat_span = n == 3 && atoi(f[2]) == 2 ? SPAN_CALENDAR : (unsigned)atoi(f[1]) % SPAN_COUNT;
             g_stat_plot = atoi(f[2]) == PLOT_BAR;
-            if (n == 6)
+            if (n == 7) g_sess_span = (unsigned)atoi(f[6]) % SESS_SPANS;
+            if (n >= 6)
             {
                 g_stat_cycle_plot = atoi(f[3]) == PLOT_BAR;
                 g_stat_days_span = SPAN_WEEK + (unsigned)atoi(f[4]) % 3;
@@ -282,7 +283,7 @@ static void ui_save(void)
     }
     if (g_seen[0]) s_fmt(&s, "seen\t%s\n", g_seen);
     if (g_news_on) s_cat(&s, "news\t1\n");
-    s_fmt(&s, "stats\t%d\t%d\t%d\t%d\t%d\n", g_stat_span, g_stat_plot, g_stat_cycle_plot, g_stat_days_span - SPAN_WEEK, g_stat_cycle_span - SPAN_CYCLE);
+    s_fmt(&s, "stats\t%d\t%d\t%d\t%d\t%d\t%d\n", g_stat_span, g_stat_plot, g_stat_cycle_plot, g_stat_days_span - SPAN_WEEK, g_stat_cycle_span - SPAN_CYCLE, g_sess_span);
     write_atomic(L"ui.tsv", s.p, s.n);
     s_free(&s);
 }

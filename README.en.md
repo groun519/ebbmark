@@ -20,7 +20,7 @@ A tiny Windows app that keeps your remaining weekly Codex usage in the corner of
 - **Split by PC** · See how much your home PC, laptop and office PC each used.
 - **Party** · If several people use one account, bring them together with an invite code and see who used how much.
 - **Several accounts** · Add more than one Codex account and switch between them.
-- **Statistics** · Click the graph icon in the full window to see up to 90 days by hour, by day, by limit cycle or as a calendar. Click or drag across dates or cycles to focus on them, or click a name to see one person.
+- **Statistics** · Click the graph icon in the full window to see up to 90 days by hour, by day, by limit cycle or as a calendar. Click or drag across dates or cycles to focus on them, or click a name to see one person. **Sessions** splits what this PC used by folder and session.
 - **Check your pace** · The dashed line marks how much of the week has passed. If the bar is past it, you are using it up quickly.
 - **Reset news** (experimental) · Turn it on in settings to see when a reset is coming earlier than usual: green if announced, light green if only a forecast. Click ⓘ to open the original post. Unofficial data from [codex-resets.com](https://codex-resets.com).
 

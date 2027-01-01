@@ -2073,12 +2073,18 @@ static void learn_rate(double val, double all, double old, double done_val, doub
     if (k > K_MIN && k < K_MAX) g_k = k;
 }
 
+static double *g_share;
+static int g_nshare;
+
 static void my_usage(i64 cs, i64 now, double *pct, double *est, i64 *asof)
 {
     i64 win = window_ms();
     double sum_val = 0, sum_all = 0, sum_old = 0, done_val = 0, done_all = 0;
     *pct = *est = 0;
     *asof = 0;
+    free(g_share);
+    g_nshare = g_nthreads;
+    g_share = (double *)calloc(g_nshare + 1, sizeof(double));
     for (int pass = 0; pass < 2; pass++)
     {
         double k = usage_rate();
@@ -2088,7 +2094,7 @@ static void my_usage(i64 cs, i64 now, double *pct, double *est, i64 *asof)
             Snap *sn = snap_find(g_threads[t].id, 0);
             if (!sn || !sn->at)
             {
-                if (pass) { double e = k * credits_between(t, cs, now); *pct += e; *est += e; }
+                if (pass) { double e = k * credits_between(t, cs, now); *pct += e; *est += e; g_share[t] = e; }
                 continue;
             }
             i64 at = sn->at, from = at - win;
@@ -2115,6 +2121,7 @@ static void my_usage(i64 cs, i64 now, double *pct, double *est, i64 *asof)
             e += k * credits_between(t, at > cs ? at : cs, now);
             *pct += srv + e;
             *est += e;
+            g_share[t] = srv + e;
             if (at > *asof) *asof = at;
         }
         if (!pass) learn_rate(sum_val, sum_all, sum_old, done_val, done_all);
@@ -2288,6 +2295,8 @@ static void cycles_add(Str *p, i64 cs, double pct, i64 now)
     if (!held && n) write_in(g_store, CYCLES_FILE, s.p, s.n);
     s_free(&s);
 }
+
+#include "sessions.h"
 
 static void json_content(Str *body, const char *content)
 {
@@ -3133,6 +3142,7 @@ static int push_main(const char *cmd)
         days_add(&payload, !has_data(cycles));
         hours_add(&payload, now);
         cycles_add(&payload, cs, pct, now);
+        sessions_save(cs, pct, now);
     }
     tints_load();
     tints_add(&payload);

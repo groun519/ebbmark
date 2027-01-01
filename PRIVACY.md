@@ -1,6 +1,6 @@
 # 개인정보 처리방침
 
-[English](#english) · 시행일: 2027-01-01 · 1.10.7 버전 기준
+[English](#english) · 시행일: 2027-01-01 · 1.11.0 버전 기준
 
 Ebbmark는 내 PC에서만 돌아가는 앱. 개발자가 운영하는 서버가 없고, 개발자는 어떤 정보도 받거나 볼 수 없음. 광고와 이용 통계 수집 없음.
 
@@ -9,6 +9,7 @@ Ebbmark는 내 PC에서만 돌아가는 앱. 개발자가 운영하는 서버가
 - **Codex 로그인 파일**: 계정 선택 화면에 이메일을 표시하고 chatgpt.com에 사용량을 물어볼 때 사용.
 - **Ebbmark에서 추가한 Codex 로그인**: 로그인 파일을 Ebbmark 폴더에 따로 저장. 계정을 빼거나 앱을 제거하면 삭제.
 - **Codex 세션 기록**: 사용량 계산에 필요한 값(시각, 토큰 수, 스레드 번호 등)만 뽑아서 저장. 대화 내용은 저장하거나 보내지 않음.
+- **Codex 세션 이름과 작업 폴더 이름**: 통계의 세션별 화면에 표시하려고 최근 90일 것을 이 PC에만 저장. 구글 드라이브나 파티원에게 보내지 않음.
 
 ## 밖으로 보내는 것
 
@@ -53,7 +54,7 @@ Ebbmark는 내 PC에서만 돌아가는 앱. 개발자가 운영하는 서버가
 
 # Privacy Policy
 
-Effective date: 2027-01-01 · Applies to version 1.10.7
+Effective date: 2027-01-01 · Applies to version 1.11.0
 
 Ebbmark runs only on your own PC. The developer operates no server and cannot receive or see any of your data. There are no ads and no analytics.
 
@@ -62,6 +63,7 @@ Ebbmark runs only on your own PC. The developer operates no server and cannot re
 - **Your Codex login file**, to show your email when you choose an account and to ask chatgpt.com for your usage.
 - **Codex sign-ins made in Ebbmark**. When you add an account, its login file is kept separately in the Ebbmark folder. It is deleted when you remove the account or uninstall the app.
 - **Your Codex session logs**. It extracts and stores only what is needed to work out when and how much you used, such as times, token counts and thread IDs. It does not store or send the content of your conversations.
+- **Codex session names and working folder names**, to show usage by session in Statistics. The last 90 days are kept on this PC only, and are never sent to Google Drive or party members.
 
 ## What it sends
 
