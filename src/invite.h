@@ -15,7 +15,7 @@ enum { JOINED, JOIN_FAILED, JOIN_NO_LOGIN, JOIN_NO_NET, JOIN_BAD_CODE, JOIN_CLOS
 
 typedef struct { char topic[48]; Key key; } Relay;
 typedef struct { i64 at; Str text; char type[8]; } Note;
-typedef struct { char code[CODE_CAP], hash[24]; i64 until; } Invite;
+typedef struct { char code[CODE_CAP], hash[24], turn[33]; i64 until; } Invite;
 
 static Note g_notes[MAX_NOTES];
 static int g_nnotes;
@@ -113,14 +113,16 @@ static int invite_load(Invite *v)
 {
     wchar_t path[PATH_CAP];
     Str s = {0};
-    char *f[3];
+    char *f[4];
     memset(v, 0, sizeof *v);
     wpath(path, g_data, INVITE_FILE);
-    if (read_file(path, &s) && s.n && split(s.p, f, 3) == 3)
+    int n = read_file(path, &s) && s.n ? split(s.p, f, 4) : 0;
+    if (n >= 3)
     {
         lstrcpynA(v->code, f[0], sizeof v->code);
         v->until = _atoi64(f[1]);
         lstrcpynA(v->hash, f[2], sizeof v->hash);
+        if (n == 4) lstrcpynA(v->turn, f[3], sizeof v->turn);
     }
     s_free(&s);
     return strlen(v->code) == CODE_N;
@@ -128,8 +130,8 @@ static int invite_load(Invite *v)
 
 static int invite_save(const Invite *v)
 {
-    char t[96];
-    int n = sprintf(t, "%s\t%I64d\t%s", v->code, v->until, v->hash);
+    char t[128];
+    int n = sprintf(t, "%s\t%I64d\t%s\t%s", v->code, v->until, v->hash, v->turn);
     return write_atomic(INVITE_FILE, t, n);
 }
 
@@ -140,7 +142,19 @@ static void data_delete(const wchar_t *name)
     DeleteFileW(path);
 }
 
-static const char *invite_admit(const char *join)
+static void invite_expire(void)
+{
+    char hash[24];
+    Invite v;
+    account_hash(g_account, hash);
+    if (!invite_load(&v) || !v.turn[0] || strcmp(v.hash, hash) != 0 || strcmp(v.turn, g_own.turn) == 0) return;
+    data_delete(INVITE_FILE);
+    HANDLE ev = OpenEventW(EVENT_MODIFY_STATE, FALSE, INVITE_EVENT);
+    if (ev) { SetEvent(ev); CloseHandle(ev); }
+    log_to(L"google.log", "invite expired");
+}
+
+static const char *invite_admit(const char *join, const char *turn)
 {
     Card mine;
     Crew c;
@@ -151,7 +165,7 @@ static const char *invite_admit(const char *join)
     take_text(join, "n", c.name, sizeof c.name);
     if (!c.id[0] || !c.pub[0] || own_ready() || card_mine(&mine)) return "fail";
     int at = card_find(&mine, c.id);
-    if (g_own.host[0]) why = "closed";
+    if (g_own.host[0] || strcmp(g_own.turn, turn) != 0) why = "closed";
     else if (strcmp(c.id, g_own.card) == 0) why = "same";
     else if (at < 0 && mine.ncrew == MAX_CREW) why = "full";
     else
@@ -177,7 +191,8 @@ static int invite_answer(const Relay *r, const Note *join, const Invite *v)
         Invite last;
         if (!m) return 0;
         if (!invite_load(&last) || strcmp(last.code, v->code) != 0) { share_unlock(m); return 0; }
-        why = google_access() ? "fail" : invite_admit(join->text.p);
+        why = google_access() ? "fail" : invite_admit(join->text.p, last.turn);
+        if (why && strcmp(why, "closed") == 0) invite_expire();
         share_unlock(m);
     }
     if (why) s_fmt(&b, "{\"t\":\"no\",\"to\":\"%s\",\"why\":\"%s\"}", id, why);
@@ -192,9 +207,17 @@ static int invite_answer(const Relay *r, const Note *join, const Invite *v)
 static int invite_begin(const Invite *v, char *card)
 {
     if (!account_pick(v->hash) || !google_load() || google_access()) return 0;
+    Invite last;
     HANDLE m = share_lock();
     if (!m) return 0;
     int ok = !own_ready() && !g_own.host[0];
+    if (ok) invite_expire();
+    ok = ok && invite_load(&last) && strcmp(last.code, v->code) == 0;
+    if (ok && !last.turn[0])
+    {
+        lstrcpyA(last.turn, g_own.turn);
+        ok = invite_save(&last);
+    }
     if (ok) lstrcpyA(card, g_own.card);
     share_unlock(m);
     return ok;

@@ -579,9 +579,11 @@ static void invite_watch(void)
 static void invite_set(int more)
 {
     if (!google_on()) { room_say(TR("아래에서 구글 로그인 먼저", "Sign in to Google below first"), 1); return; }
-    Invite v = g_invite;
+    Invite v = g_invite, kept;
+    if (more && invite_load(&kept) && strcmp(kept.code, v.code) == 0) v = kept;
     if (!more)
     {
+        v.turn[0] = 0;
         if (!code_new(v.code)) return;
         account_hash(g_account, v.hash);
     }

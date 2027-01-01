@@ -18,7 +18,7 @@ enum { CARD_OK, CARD_END, CARD_LOCKED, CARD_LOST, CARD_FAILED };
 enum { FOLLOW_OK, FOLLOW_WAIT, FOLLOW_OUT, FOLLOW_HOST };
 
 typedef struct { char id[ID_CAP], mid[24], md5[40]; int open; } OwnFile;
-typedef struct { char key[ID_CAP], card[ID_CAP], pc[ID_CAP], host[ID_CAP], hpub[PUB_CAP], sec[SEC_CAP], pub[PUB_CAP], md5[40]; Key k; int shared, card_open, nfiles; OwnFile files[MAX_FILES]; } Own;
+typedef struct { char key[ID_CAP], card[ID_CAP], pc[ID_CAP], host[ID_CAP], hpub[PUB_CAP], sec[SEC_CAP], pub[PUB_CAP], md5[40], turn[33]; Key k; int shared, card_open, nfiles; OwnFile files[MAX_FILES]; } Own;
 typedef struct { char id[ID_CAP], pub[PUB_CAP], name[64]; } Crew;
 typedef struct { char to[ID_CAP], to_pub[PUB_CAP], next[ID_CAP], files[MAX_FILES][ID_CAP]; int nfiles, roster, ncrew, rekeyed; Crew crew[MAX_CREW]; Str plain; } Card;
 typedef struct { char file[ID_CAP], card[ID_CAP], mid[24], tag[48]; i64 at; int keep; Str text; } Report;
@@ -26,6 +26,8 @@ typedef struct { char file[ID_CAP], card[ID_CAP], mid[24], tag[48]; i64 at; int 
 static Own g_own;
 static Report *g_reports;
 static int g_nreports;
+
+static void invite_expire(void);
 
 static int id_ok(const char *id) { return id[0] && strlen(id) < ID_CAP && strspn(id, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_") == strlen(id); }
 
@@ -173,6 +175,14 @@ static int key_save(void)
     return ok;
 }
 
+static int turn_new(void)
+{
+    char p[48];
+    if (!random_hex(g_own.turn)) return 0;
+    sprintf(p, "\"z\":\"%s\"", g_own.turn);
+    return file_props(g_own.key, p);
+}
+
 static void own_note(void)
 {
     char t[ID_CAP * 3];
@@ -200,6 +210,8 @@ static void own_take(const char *file)
         take_pub(p, "q", g_own.hpub);
         take_text(p, "s", v, sizeof v);
         g_own.shared = v[0] == '1';
+        take_text(p, "z", g_own.turn, sizeof g_own.turn);
+        if (!id_ok(g_own.turn)) lstrcpyA(g_own.turn, "-");
     }
     else if (strcmp(type, "card") == 0 && !g_own.card[0])
     {
@@ -274,6 +286,7 @@ static const char *own_ready(void)
         lstrcpyA(f->mid, g_mid);
         g_own.nfiles++;
     }
+    if (!g_own.turn[0]) lstrcpyA(g_own.turn, "-");
     own_note();
     return NULL;
 }
@@ -635,6 +648,7 @@ static void party_save(const Card *lead)
 
 static int party_reset(void)
 {
+    if (!turn_new()) return 0;
     int ended = g_own.card_open ? file_put(g_own.card, "{\"v\":1,\"end\":1}", NULL) && file_props(g_own.card, "\"t\":\"old\"") : file_drop(g_own.card);
     if (!ended) return 0;
     for (int i = 0; i < g_own.nfiles; i++)
@@ -718,6 +732,13 @@ static void step_down(Card *mine)
 
 static int rekey(Card *mine) { return random_bytes(g_own.k, 32) && card_put(mine) && key_save(); }
 
+static int kick(Card *mine, int at)
+{
+    if (!turn_new()) return 0;
+    card_remove(mine, at);
+    return rekey(mine);
+}
+
 static const char *party_open(void)
 {
     int ok = 1;
@@ -775,7 +796,9 @@ static const char *party_sync(const char *payload, i64 now)
     Card mine, lead;
     const char *err = google_access(), *part;
     int hosting = 1, sealed = 1;
-    if (err || (err = own_ready()) || (err = card_mine(&mine))) return err;
+    if (err || (err = own_ready())) return err;
+    invite_expire();
+    if ((err = card_mine(&mine))) return err;
     memset(&lead, 0, sizeof lead);
     if (!g_own.host[0] && mine.next[0]) step_down(&mine);
     if (g_own.host[0])
@@ -855,7 +878,7 @@ static int party_change(const char *op, const char *who)
     else if (g_own.host[0]) ok = 0;
     else if (strcmp(op, "keep") == 0) { mine.next[0] = 0; ok = card_put(&mine); }
     else if (at >= 0 && strcmp(op, "give") == 0) { lstrcpyA(mine.next, who); ok = card_put(&mine); }
-    else if (at >= 0 && strcmp(op, "kick") == 0) { card_remove(&mine, at); ok = rekey(&mine); }
+    else if (at >= 0 && strcmp(op, "kick") == 0) ok = kick(&mine, at);
     card_free(&mine);
     return ok;
 }
