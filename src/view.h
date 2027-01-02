@@ -33,7 +33,7 @@ static int write_view(const Person *pp, int np, const Acc *acc, i64 cycle_end, i
     {
         s_cat(&s, "P\t");
         view_text(&s, pp[i].name);
-        s_fmt(&s, "\t%.4f\t%.4f\t%.4f\t%u\t%.4f\n", pp[i].used, pp[i].est, pp[i].has_alloc ? pp[i].alloc : -1.0, (unsigned)pp[i].color, pp[i].burst);
+        s_fmt(&s, "\t%.4f\t%.4f\t%.4f\t%u\t%.4f\t%.4f\t%d\t%.4f\t%d\n", pp[i].used, pp[i].est, pp[i].has_alloc ? pp[i].alloc : -1.0, (unsigned)pp[i].color, pp[i].burst, pp[i].dive, pp[i].dive_sec, pp[i].wait, pp[i].wait_sec);
         for (int d = 0; d < pp[i].ndev; d++)
         {
             s_cat(&s, "D\t");
@@ -197,6 +197,8 @@ static int newcomer(i64 now)
     return others;
 }
 
+#include "dive_split.h"
+
 static const char *solo_view(const char *payload, i64 cycle_end, i64 window, i64 now)
 {
     Person *pp = NULL;
@@ -234,6 +236,13 @@ static const char *solo_view(const char *payload, i64 cycle_end, i64 window, i64
         burst_split(g_reports[i].text.p, pp, np, &acc.burst);
     }
     if (!held) write_in(g_store, STATS_FILE, stats.p, stats.n);
+    const char **objs = (const char **)malloc(sizeof(char *) * (g_nreports + 1));
+    int nobjs = 0;
+    objs[nobjs++] = payload;
+    for (int i = 0; i < g_nreports; i++)
+        if (report_shown(&g_reports[i], now)) objs[nobjs++] = g_reports[i].text.p;
+    dive_split(objs, nobjs, pp, np, &acc, cycle_end - window, now);
+    free(objs);
     s_free(&stats);
     s_free(&old);
     int ok = write_view(pp, np, &acc, cycle_end, window, now, update_known(&u) ? &u : NULL);

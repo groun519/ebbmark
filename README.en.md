@@ -68,7 +68,7 @@ An estimate, worked out from this PC's Codex logs until chatgpt.com reports the 
 
 <details><summary>What is "Other"?</summary>
 
-Usage that cannot be matched to a PC, such as ChatGPT chats or PCs without Ebbmark. **Not sorted yet** is recent usage chatgpt.com has not broken down so far. **No record** in statistics is usage with nothing saved about who or what used it.
+Usage that cannot be matched to a PC, such as ChatGPT chats or PCs without Ebbmark. **Not sorted yet** is recent usage chatgpt.com has not broken down so far. **Skydive** use per person is an estimate based on how long each PC used it, so it is marked "about" and does not count toward shares. Party members see only the time spent over the last 7 days. What was said or done is never read. **No record** in statistics is usage with nothing saved about who or what used it.
 </details>
 
 <details><summary>How do I update?</summary>

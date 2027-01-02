@@ -41,6 +41,7 @@ typedef unsigned long long u64;
 #define SCAN_DELAY_MS 20000LL
 #define VIEW_FILE L"view.tsv"
 #define PUSH_GAP_MS 60000LL
+#define SKY_POLL_MS 300000LL
 #define RETRY_MS 300000LL
 #define BOUNDARY "EbbmarkBoundary7f3a91"
 static const wchar_t SETTINGS_FILE[] = L"settings.txt";
@@ -618,6 +619,8 @@ static Burst g_burst, g_srv_burst;
 static i64 g_srv_before_reset;
 static int g_tickets;
 
+#include "climb.h"
+
 #define LATE_MS (60 * 60000LL)
 
 static int spans_overlap(const Cyc *a, const Cyc *b)
@@ -795,6 +798,7 @@ static void load_state(void)
                 c->first = _atoi64(f[7]);
                 if (n >= 12) burst_read(&c->burst, f + 8);
             }
+            else if (line[0] == 'K') climb_take(f, n);
             else if (line[0] == 'Z' && n >= 2) g_team = (unsigned)strtoul(f[1], NULL, 10);
             else if (line[0] == 'T' && n >= 3)
             {
@@ -862,6 +866,7 @@ static void save_state(i64 now, i64 keep_from)
         s_fmt(&s, "Y\t%u\t%d\t%d\t%I64d\t%.17g\t%.17g\t%I64d\t%I64d\t%g\t%g\t%u\n", c->reset, c->votes, c->team, c->at, c->used, c->win, c->first, c->burst.at, c->burst.used, c->burst.win, c->burst.reset);
     }
     if (g_team) s_fmt(&s, "Z\t%u\n", g_team);
+    climb_save(&s, now);
     write_in(g_store, L"state.tsv", s.p, s.n);
     s_free(&s);
     write_in(g_store, L"rec3.bin", (const char *)g_recs, sizeof(Rec) * g_nrecs);
@@ -870,6 +875,7 @@ static void save_state(i64 now, i64 keep_from)
 static int wanted(const char *data, size_t len)
 {
     if (len > 160) len = 160;
+    if (g_backfill) return contains(data, len, "\"type\":\"token_count\"");
     return contains(data, len, "\"type\":\"token_usage_record\"") || contains(data, len, "\"type\":\"token_count\"") || contains(data, len, "\"type\":\"session_meta\"") || contains(data, len, "\"type\":\"thread_settings_applied\"");
 }
 
@@ -918,6 +924,8 @@ static int handle_line(const char *s, size_t n, FileState *st)
     i64 at = parse_ts(s);
     double used = number_in(b, be, "used_percent"), win = number_in(b, be, "window_minutes"), resets = number_in(b, be, "resets_at");
     if (win <= 0 || resets <= 2) return 0;
+    climb_note(resets, at, used);
+    if (g_backfill) return 0;
     Cyc *c = cyc_find((unsigned)resets, 1);
     if (r) { r->reset = (unsigned)resets; if (st->mine == 1) c->votes++; }
     if (!c->first || at < c->first) c->first = at;
@@ -953,6 +961,12 @@ static i64 seek_cutoff(i64 now)
 {
     i64 end = cycle_end_at(now);
     return end ? end - 2 * window_ms() - DAY_MS : now - 15 * DAY_MS;
+}
+
+static i64 fill_cutoff(i64 now)
+{
+    i64 end = cycle_end_at(now), week = now - 7 * DAY_MS, start = end - window_ms();
+    return end && start > week ? start : week;
 }
 
 static int first_line(HANDLE h, Str *line, i64 *pos)
@@ -1036,7 +1050,7 @@ static void seek_start(HANDLE h, FileState *st, i64 size)
     if (done) handle_line(line.p, line.n, st);
     s_free(&line);
     if (!done) return;
-    i64 cutoff = seek_cutoff(now_ms()), lo = pos, hi = size;
+    i64 cutoff = g_backfill ? fill_cutoff(now_ms()) : seek_cutoff(now_ms()), lo = pos, hi = size;
     while (hi - lo > 65536)
     {
         i64 mid = lo + (hi - lo) / 2, start = 0;
@@ -1063,7 +1077,7 @@ static int scan(FileState *st)
     int skip = 0, changed = 0;
     i64 at = st->offset;
     DWORD got;
-    while (ReadFile(h, g_buf, sizeof g_buf, &got, NULL) && got > 0)
+    while (!fill_stopped() && ReadFile(h, g_buf, sizeof g_buf, &got, NULL) && got > 0)
     {
         DWORD start = 0;
         for (DWORD i = 0; i < got; i++)
@@ -1208,6 +1222,13 @@ static int walk(const wchar_t *dir, i64 cutoff)
         if (g_prepass) { if (ft_ms(fd.ftLastWriteTime) >= cutoff) peek_rate(full); continue; }
         char path[PATH_CAP];
         if (!to_utf8(full, path, PATH_CAP)) continue;
+        if (g_backfill)
+        {
+            FileState once = {0};
+            once.path = path;
+            if (ft_ms(fd.ftLastWriteTime) >= cutoff) scan(&once);
+            continue;
+        }
         if (ft_ms(fd.ftLastWriteTime) < cutoff && !file_find(path)) continue;
         i64 size, mtime;
         if (stat_file(full, &size, &mtime)) changed |= process_file(path, size, mtime);
@@ -1228,6 +1249,15 @@ static int full_walk(void)
     i64 cutoff = seek_cutoff(now_ms());
     for (int i = 0; i < g_ndirs; i++) changed |= walk(g_dirs[i].path, cutoff);
     return changed;
+}
+
+static void climb_fill(HANDLE stop)
+{
+    g_fill_stop = stop;
+    g_backfill = 1;
+    for (int i = 0; i < g_ndirs; i++) walk(g_dirs[i].path, fill_cutoff(now_ms()));
+    g_climb_full = !fill_stopped();
+    g_backfill = 0;
 }
 
 typedef struct { HANDLE dir, ev; OVERLAPPED ov; int settings; wchar_t path[PATH_CAP]; DWORD buf[4096]; } Watch;
@@ -1438,6 +1468,7 @@ static void request_push(i64 *due, i64 last, i64 now)
 }
 
 static SOCKET update_listen(HANDLE ev);
+static i64 sky_homes(i64 base);
 static void update_accept(SOCKET ls, HANDLE ev);
 
 #define REFRESH_EVENT L"Local\\EbbmarkRefresh"
@@ -1485,8 +1516,8 @@ static int watch_main(int fast)
     update_recheck();
     setup_watches();
     full_walk();
-    if (first_run) SetPriorityClass(GetCurrentProcess(), PROCESS_MODE_BACKGROUND_BEGIN);
-    i64 now = now_ms(), push_due = now, scan_due = 0, walk_due = now + HOUR_MS, last_push = 0, rollover = 0, settings_due = 0;
+    if (first_run) { g_climb_full = 1; SetPriorityClass(GetCurrentProcess(), PROCESS_MODE_BACKGROUND_BEGIN); }
+    i64 now = now_ms(), push_due = now, scan_due = 0, walk_due = now + HOUR_MS, last_push = 0, rollover = 0, settings_due = 0, sky_due = now + SKY_POLL_MS, sky_seen = sky_homes(0);
     i64 jitter = (i64)(fnv64(g_mid, strlen(g_mid)) % 120000ULL);
     HANDLE child = NULL;
     for (;;)
@@ -1503,9 +1534,16 @@ static int watch_main(int fast)
                 if (!child) push_due = now + RETRY_MS;
             }
         }
+        if (!g_climb_full && last_push)
+        {
+            climb_fill(quit);
+            now = now_ms();
+            request_push(&push_due, last_push, now);
+        }
         SetProcessWorkingSetSize(GetCurrentProcess(), (SIZE_T)-1, (SIZE_T)-1);
 
         i64 next = walk_due;
+        if (sky_due < next) next = sky_due;
         if (scan_due && scan_due < next) next = scan_due;
         if (push_due && !child && push_due < next) next = push_due;
         if (rollover && rollover < next) next = rollover;
@@ -1568,6 +1606,12 @@ static int watch_main(int fast)
             int recent = 0;
             for (int i = 0; i < g_nrecs && !recent; i++) recent = (i64)g_recs[i].sec * 1000 >= now - 36 * HOUR_MS;
             if (full_walk() || recent) request_push(&push_due, last_push, now);
+        }
+        if (now >= sky_due)
+        {
+            i64 at = sky_homes(0);
+            sky_due = now + SKY_POLL_MS;
+            if (at > sky_seen) { sky_seen = at; request_push(&push_due, last_push, now); }
         }
         if (rollover && now >= rollover)
         {
@@ -1727,6 +1771,7 @@ static void load_server(i64 cs)
             else if (line[0] == 'Z' && n >= 5) { g_srv_team = (unsigned)strtoul(f[1], NULL, 10); g_srv_team_at = _atoi64(f[2]); g_srv_used = strtod(f[3], NULL); g_srv_win = strtod(f[4], NULL); g_tickets = n >= 6 ? atoi(f[5]) : 0; g_srv_before_reset = n >= 7 ? _atoi64(f[6]) : 0; }
             else if (line[0] == 'P' && n >= 8) { g_plan_at = _atoi64(f[1]); g_plan_end = _atoi64(f[2]); g_plan_start = _atoi64(f[3]); g_chat = strtod(f[4], NULL); g_bg = strtod(f[5], NULL); g_dive = strtod(f[6], NULL); g_sorted = strtod(f[7], NULL); }
             else if (line[0] == 'P') g_fetched = 0;
+            else if (line[0] == 'K' && n >= 5) climb_take(f, n);
             else if (line[0] == 'B' && n >= 5) burst_read(&g_srv_burst, f + 1);
             else if (line[0] == 'S' && n >= 6)
             {
@@ -1760,6 +1805,7 @@ static void save_server(i64 cs)
     if (g_plan_at) s_fmt(&s, "P\t%I64d\t%I64d\t%I64d\t%.6f\t%.6f\t%.6f\t%.6f\n", g_plan_at, g_plan_end, g_plan_start, g_chat, g_bg, g_dive, g_sorted);
     if (g_srv_team) s_fmt(&s, "Z\t%u\t%I64d\t%.6f\t%.6f\t%d\t%I64d\n", g_srv_team, g_srv_team_at, g_srv_used, g_srv_win, g_tickets, g_srv_before_reset);
     if (g_srv_burst.at) s_fmt(&s, "B\t%I64d\t%g\t%g\t%u\n", g_srv_burst.at, g_srv_burst.used, g_srv_burst.win, g_srv_burst.reset);
+    climb_save(&s, now_ms());
     for (int i = 0; i < g_nsnaps; i++)
     {
         Snap *sn = &g_snaps[i];
@@ -1941,7 +1987,7 @@ static const char *server_sync(i64 cs, i64 window, i64 now)
         else if (credits_between(t, sn->at, now) > 0) behind = 1;
     }
     i64 since = now - g_fetched;
-    int due = (g_ask_server && since >= 30000) || since >= 50 * 60000LL || (behind && since >= 15 * 60000LL) || (missing && since >= 5 * 60000LL);
+    int due = (g_ask_server && since >= 30000) || since >= 50 * 60000LL || (behind && since >= 15 * 60000LL) || (missing && since >= 5 * 60000LL) || (g_sky_last > g_fetched && since >= 10 * 60000LL);
     if (!due) return NULL;
     Str token = {0}, account = {0}, headers = {0}, body = {0}, out = {0}, v = {0};
     const char *err = NULL;
@@ -2019,6 +2065,7 @@ static const char *server_sync(i64 cs, i64 window, i64 now)
             g_srv_team_at = now;
             g_srv_used = j_get_num(pw, "used_percent");
             g_srv_win = secs / 60.0;
+            climb_note(reset, now, g_srv_used);
             memset(&g_srv_burst, 0, sizeof g_srv_burst);
             g_srv_burst.at = now;
             double span = sw && *sw == '{' ? j_get_num(sw, "limit_window_seconds") / 60.0 : 0;
@@ -2297,6 +2344,7 @@ static void cycles_add(Str *p, i64 cs, double pct, i64 now)
 }
 
 #include "sessions.h"
+#include "skydive.h"
 
 static void json_content(Str *body, const char *content)
 {
@@ -2362,7 +2410,7 @@ static const char *code_block(const char *content, const char **end)
 #define MAX_DEV 64
 
 typedef struct { char label[64]; double units, used; } Dev;
-typedef struct { char name[128]; double units, used, est, alloc, burst; i64 updated; Dev dev[MAX_DEV]; int ndev, has_alloc; DWORD color; } Person;
+typedef struct { char name[128]; double units, used, est, alloc, burst, dive, wait; i64 updated; Dev dev[MAX_DEV]; int ndev, has_alloc, dive_sec, wait_sec; DWORD color; } Person;
 typedef struct { char key[256]; char id[64]; } Member;
 typedef struct { double weekly, chat, bg, dive, sorted; i64 weekly_at, plan_at, tickets_at; int tickets; Burst burst; } Acc;
 
@@ -2611,15 +2659,23 @@ static void stack_bar(const Person *pp, int np, double chat, double dive, double
     p_GdipResetClip(g_gfx);
 }
 
+static double person_dive(const Person *p) { return p->dive + p->wait >= 0.5 ? p->dive + p->wait : 0; }
+
 static void person_bar(const Person *p, float x, float y, float w, float h)
 {
-    float uw = w * clamp01(p->used / 100.0), ew = w * clamp01(p->est / 100.0);
+    float uw = w * clamp01(p->used / 100.0), ew = w * clamp01(p->est / 100.0), all = w * clamp01((p->used + person_dive(p)) / 100.0);
     if (ew > uw) ew = uw;
     fill_round(x, y, w, h, 4, C_TRACK);
     if (p->has_alloc) fill_round(x, y, w * clamp01(p->alloc / 100.0), h, 4, C_ALLOC);
-    round_path(x, y, uw, h, 4);
+    round_path(x, y, all, h, 4);
     p_GdipSetClipPath(g_gfx, g_path, 0);
     fill_rect(x, y, uw - ew, h, p->color);
+    if (all > uw)
+    {
+        float gap = uw > 0 ? 1.0f : 0;
+        fill_rect(x + uw, y, gap, h, C_BG);
+        fill_rect(x + uw + gap, y, all - uw - gap, h, C_DIVE);
+    }
     if (ew > 0) hatch(x + uw - ew, y, ew, h, p->color);
     p_GdipResetClip(g_gfx);
     if (p->has_alloc) fill_rect(x + w * clamp01(p->alloc / 100.0) - 1, y - 4, 2, h + 8, C_TEXT2);
@@ -3107,6 +3163,7 @@ static int push_main(const char *cmd)
     double pct, est;
     load_state();
     g_ask_server = !other && server_asked();
+    if (solo()) sky_read(now);
     const char *serr = server_sync(cs, window, now);
     if (solo() && (i64)g_srv_team * 1000 > now && !same_reset((unsigned)(end / 1000), g_srv_team))
     {
@@ -3143,6 +3200,8 @@ static int push_main(const char *cmd)
         hours_add(&payload, now);
         cycles_add(&payload, cs, pct, now);
         sessions_save(cs, pct, now);
+        climb_json(&payload, end, cs);
+        sky_json(&payload, now);
     }
     tints_load();
     tints_add(&payload);

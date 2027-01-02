@@ -35,7 +35,7 @@ typedef struct { float x, y, w, h; int act, arg; } Hit;
 typedef struct { i64 at, cycle_end, window, before_reset; double weekly, chat, bg, dive, sorted; int tickets; char ver[16]; int np; Person *pp; Burst burst; } View;
 
 typedef struct { int mode; char name[128]; } Who;
-typedef enum { ROW_PERSON, ROW_DEVICE, ROW_OTHER, ROW_CHAT, ROW_DIVE, ROW_BACKGROUND, ROW_PENDING, ROW_UNKNOWN } RowKind;
+typedef enum { ROW_PERSON, ROW_DEVICE, ROW_DIVER, ROW_WAITER, ROW_OTHER, ROW_CHAT, ROW_DIVE, ROW_DIVE_REST, ROW_BACKGROUND, ROW_PENDING, ROW_WAIT_DIVE, ROW_WAIT_REST, ROW_UNKNOWN } RowKind;
 typedef struct { RowKind kind; int person, device; float h; } Row;
 
 static View g_view;
@@ -103,6 +103,13 @@ static int view_load(void)
             p->has_alloc = p->alloc >= 0;
             p->color = (DWORD)strtoul(f[5], NULL, 10);
             p->burst = n >= 7 ? strtod(f[6], NULL) : 0;
+            if (n >= 11)
+            {
+                p->dive = strtod(f[7], NULL);
+                p->dive_sec = atoi(f[8]);
+                p->wait = strtod(f[9], NULL);
+                p->wait_sec = atoi(f[10]);
+            }
         }
         else if (kind == 'D' && n >= 3 && g_view.np)
         {
@@ -259,6 +266,29 @@ static void rest_row(float y, const char *label, double v, DWORD c)
     if (c == C_WAIT) hatch(20, y + 5, 9, 9, c);
     else fill_round(20, y + 5, 9, 9, 2, c);
     sub_row(y, label, v);
+}
+
+static void about(char *out, double v)
+{
+    if (v < 0.5) lstrcpyA(out, TR("1% 미만", "under 1%"));
+    else sprintf(out, TR("약 %d%%", "about %d%%"), (int)(v + 0.5));
+}
+
+static void about_time(char *out, double v, int secs)
+{
+    int m = (secs + 30) / 60;
+    about(out, v);
+    out += strlen(out);
+    if (m < 1) lstrcpyA(out, TR(" · 1분 미만", " · under 1 min"));
+    else if (m < 60) sprintf(out, TR(" · %d분", " · %d min"), m);
+    else if (m % 60) sprintf(out, TR(" · %d시간 %d분", " · %d h %d min"), m / 60, m % 60);
+    else sprintf(out, TR(" · %d시간", " · %d h"), m / 60);
+}
+
+static void deep_row(float y, float x, const char *label, const char *value)
+{
+    draw_text(label, f_small, C_TEXT3, x, y, 200 - x, 16, 0);
+    draw_text(value, f_small, C_TEXT3, FULL_W - 166, y, 152, 16, 2);
 }
 
 static int google_on(void) { return g_google.refresh[0] && !g_google.dead; }
@@ -425,8 +455,14 @@ static void paint_person(int i, float y)
         int over = p->used > p->alloc;
         sprintf(t, over ? TR("배정 %.0f%% · %.1f 초과", "Share %.0f%% · %.1f over") : TR("배정 %.0f%% · %.1f 남음", "Share %.0f%% · %.1f left"), p->alloc, over ? p->used - p->alloc : p->alloc - p->used);
         draw_text(t, f_small, over ? C_OVER : C_TEXT3, L - 2, y + 5, W, 16, 0);
-        y += 20;
     }
+    if (person_dive(p) > 0)
+    {
+        lstrcpyA(t, TR("스카이다이브 ", "Skydive "));
+        about(t + strlen(t), person_dive(p));
+        draw_text(t, f_small, C_TEXT3, R - 200, y + 5, 202, 16, 2);
+    }
+    if (p->has_alloc || person_dive(p) > 0) y += 20;
     if (p->ndev > 1) add_hit(L, top, W, y - top, ACT_PERSON, i);
 }
 
@@ -447,6 +483,31 @@ static void add_row(RowKind kind, int person, int device, float h)
     g_rows[g_nrows++] = r;
 }
 
+static double people_dive(int wait)
+{
+    double sum = 0;
+    for (int i = 0; i < g_view.np; i++) sum += wait ? g_view.pp[i].wait : g_view.pp[i].dive;
+    return sum;
+}
+
+static void add_divers(RowKind kind)
+{
+    double under = 1e9;
+    for (;;)
+    {
+        double top = 0.05;
+        for (int i = 0; i < g_view.np; i++)
+        {
+            double v = kind == ROW_WAITER ? g_view.pp[i].wait : g_view.pp[i].dive;
+            if (v < under && v > top) top = v;
+        }
+        if (top <= 0.05) return;
+        for (int i = 0; i < g_view.np; i++)
+            if ((kind == ROW_WAITER ? g_view.pp[i].wait : g_view.pp[i].dive) == top) add_row(kind, i, 0, 16);
+        under = top;
+    }
+}
+
 static void build_rows(void)
 {
     g_nrows = 0;
@@ -454,16 +515,29 @@ static void build_rows(void)
     {
         const Person *p = &g_view.pp[i];
         int open = p->ndev > 1 && expanded(p->name);
-        add_row(ROW_PERSON, i, 0, 31 + (p->has_alloc ? 20 : 0) + (open ? 5 : 10));
+        add_row(ROW_PERSON, i, 0, 31 + (p->has_alloc || person_dive(p) > 0 ? 20 : 0) + (open ? 5 : 10));
         for (int d = 0; open && d < p->ndev; d++) add_row(ROW_DEVICE, i, d, d == p->ndev - 1 ? 30 : 20);
     }
     if (other_used() < 0.5) return;
     add_row(ROW_OTHER, 0, 0, 26);
     if (!g_other_open) return;
     if (g_view.chat >= 0.05) add_row(ROW_CHAT, 0, 0, 20);
-    if (g_view.chat >= 0 && g_view.dive >= 0.05) add_row(ROW_DIVE, 0, 0, 20);
+    if (g_view.chat >= 0 && g_view.dive >= 0.05)
+    {
+        add_row(ROW_DIVE, 0, 0, 20);
+        add_divers(ROW_DIVER);
+        if (g_view.dive - people_dive(0) >= 1) add_row(ROW_DIVE_REST, 0, 0, 16);
+        if (g_rows[g_nrows - 1].kind != ROW_DIVE) g_rows[g_nrows - 1].h = 22;
+    }
     if (g_view.chat >= 0 && g_view.bg - g_view.dive >= 0.05) add_row(ROW_BACKGROUND, 0, 0, 20);
     if (view_pending() >= 0.05) add_row(ROW_PENDING, 0, 0, 20);
+    if (view_pending() >= 0.5 && people_dive(1) >= 0.5)
+    {
+        add_row(ROW_WAIT_DIVE, 0, 0, 16);
+        add_divers(ROW_WAITER);
+        if (view_pending() - people_dive(1) >= 0.5) add_row(ROW_WAIT_REST, 0, 0, 16);
+        g_rows[g_nrows - 1].h = 22;
+    }
     if (view_unknown() - view_pending() >= 0.05) add_row(ROW_UNKNOWN, 0, 0, 20);
 }
 
@@ -483,12 +557,17 @@ static void paint_other(float y)
 static void paint_row(const Row *r, float y)
 {
     char t[128];
-    const Person *p = r->kind <= ROW_DEVICE ? &g_view.pp[r->person] : NULL;
+    const Person *p = r->kind <= ROW_WAITER ? &g_view.pp[r->person] : NULL;
     switch (r->kind)
     {
     case ROW_PERSON: paint_person(r->person, y); break;
     case ROW_OTHER: paint_other(y); break;
     case ROW_CHAT: rest_row(y, TR("ChatGPT 대화", "ChatGPT chats"), g_view.chat, C_CHAT); break;
+    case ROW_DIVER: about_time(t, p->dive, p->dive_sec); deep_row(y, 43, p->name, t); break;
+    case ROW_WAITER: about_time(t, p->wait, p->wait_sec); deep_row(y, 56, p->name, t); break;
+    case ROW_DIVE_REST: about(t, g_view.dive - people_dive(0)); deep_row(y, 43, TR("기록된 사람 없음", "No one on record"), t); break;
+    case ROW_WAIT_DIVE: about(t, people_dive(1)); deep_row(y, 43, TR("스카이다이브 추정", "Skydive estimate"), t); break;
+    case ROW_WAIT_REST: about(t, view_pending() - people_dive(1)); deep_row(y, 43, TR("나머지", "The rest"), t); break;
     case ROW_BACKGROUND: rest_row(y, TR("백그라운드", "Background"), g_view.bg - g_view.dive, C_BGJOB); break;
     case ROW_DIVE: rest_row(y, TR("스카이다이브", "Skydive"), g_view.dive, C_DIVE); break;
     case ROW_PENDING: rest_row(y, TR("집계 대기", "Not sorted yet"), view_pending(), C_WAIT); break;
